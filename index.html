@@ -113,6 +113,10 @@
   .plats button.on{border-color:var(--accent);background:var(--accent-soft)}
   .person{background:#fff;border:1px solid var(--line);border-radius:12px;padding:10px;margin-bottom:10px}
   .person h4{margin:0 0 4px;font-size:14px}
+  .sugg:empty{display:none}
+  .sg{display:flex;align-items:center;gap:6px;width:100%;text-align:left;border:1px solid #ecc3d6;background:var(--accent-soft);border-radius:9px;
+    padding:8px 10px;margin-bottom:5px;font:inherit;font-size:14px;color:var(--ink)}
+  .sg .acc{flex:0 1 auto;font-weight:600}
   .dlg{position:fixed;inset:0;z-index:30;display:none;align-items:center;justify-content:center;background:rgba(0,0,0,.35);padding:20px}
   .dlg.on{display:flex}
   .dlg-box{background:var(--card);border-radius:14px;padding:16px;max-width:360px;width:100%;box-shadow:0 10px 30px rgba(0,0,0,.2)}
@@ -579,7 +583,8 @@ function renderSheet(){
       ${cap>1?`<h4>成員 ${i+1}</h4>`:''}
       <div class="plats">${PLATFORMS.map(x=>`<button data-plat="${x.k}" class="${p.platform===x.k?'on':''}">${icon(x.k)}${x.k}</button>`).join('')}</div>
       <div class="grid">
-        <label class="full">社群帳號<input data-f="account" value="${esc(p.account)}" placeholder="@帳號" autocapitalize="off" autocomplete="off"></label>
+        <label class="full">社群帳號<input data-f="account" value="${esc(p.account)}" placeholder="@帳號（輸入前幾個字會跳出以前報名過的人）" autocapitalize="off" autocomplete="off"></label>
+        <div class="full sugg"></div>
         <label>Line 群組暱稱<input data-f="lineNick" value="${esc(p.lineNick)}"></label>
         <label>備註（如帳號後五碼）<input data-f="note" value="${esc(p.note)}"></label>
         <label><span class="check"><input type="checkbox" data-f="depositPaid" ${p.depositPaid?'checked':''}>已付訂金</span></label>
@@ -612,8 +617,32 @@ document.addEventListener('input', ev=>{
     const p=seat(openKey).people[+box.dataset.p];
     p[el.dataset.f] = el.type==='checkbox' ? el.checked : el.value;
     save();
+    if(el.dataset.f==='account') showSugg(box, el.value);
   }
 });
+/* ---------- 記憶以前報名過的人 ---------- */
+function contacts(){
+  const map=new Map(), cur=E();
+  S.events.forEach(e=>peopleOf(e).forEach(x=>{
+    const acc=(x.p.account||'').trim(), k=acc.toLowerCase(); if(!acc) return;
+    const prev=map.get(k), date=e.ev.date||'';
+    if(!prev) map.set(k,{account:acc, platform:x.p.platform, lineNick:x.p.lineNick, date, times:1, here:e===cur});
+    else { prev.times++; if(e===cur) prev.here=true;
+      if(date>=prev.date){ prev.date=date; prev.platform=x.p.platform; if(x.p.lineNick) prev.lineNick=x.p.lineNick; }
+      else if(!prev.lineNick && x.p.lineNick) prev.lineNick=x.p.lineNick; }
+  }));
+  return [...map.values()];
+}
+function showSugg(box, q){
+  const el=box.querySelector('.sugg'); q=(q||'').trim().toLowerCase();
+  if(!q){ el.innerHTML=''; return; }
+  const list=contacts().filter(c=>c.account.toLowerCase().includes(q) || (c.lineNick||'').toLowerCase().includes(q))
+    .filter(c=>c.account.toLowerCase()!==q).sort((a,b)=>b.date.localeCompare(a.date)).slice(0,6);
+  el.innerHTML = list.length ? '<div class="muted" style="margin-bottom:4px">以前報名過的人（點一下自動填入）：</div>' +
+    list.map((c,i)=>`<button class="sg" data-sg="${i}">${icon(c.platform)}<span class="acc">${esc(c.account)}</span>
+      <span class="muted">${c.lineNick?esc(c.lineNick)+'・':''}${c.here?'本場已報名':`上次 ${mdShort(c.date)}`}${c.times>1?`・共 ${c.times} 次`:''}</span></button>`).join('') : '';
+  el._list=list;
+}
 document.addEventListener('click', async ev=>{
   const t=ev.target.closest('button,[data-close]'); if(!t) return;
   const e=E();
@@ -632,6 +661,8 @@ document.addEventListener('click', async ev=>{
     else { st.sel=t.dataset.k; renderGen(t.dataset.gen); }
   }
   if(t.dataset.toggle){ const [k,i]=t.dataset.toggle.split('|'); const p=e.seats[k].people[+i]; p.balancePaid=!p.balancePaid; save(); renderOnsite(); }
+  if(t.dataset.sg!==undefined){ const box=t.closest('.person'), c=t.closest('.sugg')._list[+t.dataset.sg], p=seat(openKey).people[+box.dataset.p];
+    p.account=c.account; p.platform=c.platform; if(c.lineNick) p.lineNick=c.lineNick; save(); renderSheet(); return; }
   if(t.dataset.ins){ const ta=document.querySelector(`[data-tpl="${t.dataset.ins}"]`), a=ta.dataset.pos!=null?+ta.dataset.pos:ta.value.length;
     ta.value=ta.value.slice(0,a)+t.dataset.v+ta.value.slice(a); ta.dataset.pos=a+t.dataset.v.length; ta.focus(); ta.selectionStart=ta.selectionEnd=a+t.dataset.v.length;
     S.tpl[t.dataset.ins]=ta.value; save(); renderLight(); }

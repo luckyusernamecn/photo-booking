@@ -1,5 +1,5 @@
 // 離線快取：只快取 App 本身的檔案，報名資料不經過這裡，也不會上傳。
-const CACHE = 'photo-booking-v5';
+const CACHE = 'photo-booking-v6';
 const FILES = ['./', './index.html', './manifest.json', './icon-180.png', './icon-192.png', './icon-512.png'];
 self.addEventListener('install', e => { e.waitUntil(caches.open(CACHE).then(c => c.addAll(FILES))); self.skipWaiting(); });
 self.addEventListener('activate', e => {
