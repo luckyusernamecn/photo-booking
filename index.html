@@ -122,6 +122,11 @@
   .dlg-box{background:var(--card);border-radius:14px;padding:16px;max-width:360px;width:100%;box-shadow:0 10px 30px rgba(0,0,0,.2)}
   .dlg-box p{margin:0 0 14px;white-space:pre-line}
   .tpl summary{cursor:pointer}
+  details.tpl{border:2px dashed #ecc3d6;background:#fffafc}
+  .tplta{background:#fff}
+  .editwarn{display:none;margin:0 0 8px;padding:10px 12px;border-radius:10px;background:var(--warn-soft);border:1px solid #f0d49c;font-size:14px}
+  .editwarn.on{display:block}
+  .editwarn .btn{margin-top:6px}
   .chips{display:flex;flex-wrap:wrap;gap:6px;margin-bottom:8px}
   .chip{border:1px solid #ecc3d6;background:var(--accent-soft);color:var(--accent);border-radius:999px;padding:4px 10px;font:inherit;font-size:13px}
   .tplta{min-height:260px;font-size:15px}
@@ -182,6 +187,9 @@
     <div id="tplInvite"></div>
     <div class="card">
       <h2>招募訊息</h2>
+      <p class="muted to">這是產生出來的文字，複製前可以臨時修改。</p>
+      <div class="editwarn" id="warn-Invite">⚠️ 這裡改的字<b>只對這一次有效</b>，換時段或重新整理就會還原。要永久修改，請改上方的「訊息範本」。
+        <button class="btn small" data-edittpl="Invite">✏️ 去改訊息範本</button></div>
       <textarea class="msg" id="inviteMsg"></textarea>
       <div class="row" style="margin-top:8px"><button class="btn" data-copy="inviteMsg">複製訊息</button></div>
     </div>
@@ -222,6 +230,8 @@
       <p class="muted" style="margin-top:-4px">按一次產生該時段文字，再按一次同一顆按鈕就是複製。</p>
       <div class="genbtns" id="depBtns"></div>
       <p class="muted to" id="depTo"></p>
+      <div class="editwarn" id="warn-Deposit">⚠️ 這裡改的字<b>只對這一次有效</b>，換時段或重新整理就會還原。要永久修改，請改上方的「訊息範本」。
+        <button class="btn small" data-edittpl="Deposit">✏️ 去改訊息範本</button></div>
       <textarea class="msg" id="depMsg" placeholder="先按上面的時段按鈕產生文字"></textarea>
     </div>
   </section>
@@ -245,6 +255,8 @@
       <p class="muted" style="margin-top:-4px">按一次產生該時段文字，再按一次同一顆按鈕就是複製。</p>
       <div class="genbtns" id="detBtns"></div>
       <p class="muted to" id="detTo"></p>
+      <div class="editwarn" id="warn-Detail">⚠️ 這裡改的字<b>只對這一次有效</b>，換時段或重新整理就會還原。要永久修改，請改上方的「訊息範本」。
+        <button class="btn small" data-edittpl="Detail">✏️ 去改訊息範本</button></div>
       <textarea class="msg" id="detMsg" placeholder="先按上面的時段按鈕產生文字"></textarea>
     </div>
   </section>
@@ -447,7 +459,7 @@ function inviteMsg(){ return S.tpl.invite ? fill(S.tpl.invite, vars()) : EMPTY_T
 function depositMsg(sl, plan){ return S.tpl.deposit ? fill(S.tpl.deposit, vars(sl,plan)) : EMPTY_TPL; }
 function detailMsg(sl){ return S.tpl.detail ? fill(S.tpl.detail, vars(sl)) : EMPTY_TPL; }
 function tplEditor(kind){
-  return `<details class="card tpl" ${S.tpl[kind]?'':'open'}><summary><b>訊息範本</b> <span class="muted">（點開編輯）</span></summary>
+  return `<details class="card tpl" ${S.tpl[kind]?'':'open'}><summary><b>✏️ 訊息範本</b> <span class="muted">（點開修改；在這裡改的會永久保存）</span></summary>
     <p class="muted">用 {…} 代表會自動帶入的資料，點下面的標籤可插入：</p>
     <div class="chips">${VARS_HELP[kind].map(k=>`<button class="chip" data-ins="${kind}" data-v="{${k}}">{${k}}</button>`).join('')}</div>
     <textarea class="tplta" data-tpl="${kind}" placeholder="把你平常傳的訊息貼在這裡，把日期、時段等會變的地方換成上面的標籤">${esc(S.tpl[kind])}</textarea></details>`;
@@ -477,7 +489,7 @@ function renderGen(kind){
     `<button class="btn ${o.k===st.sel?'sel':'ghost'}" data-gen="${kind}" data-k="${o.k}">${o.k===st.sel?'📋 複製 ':'產生 '}${o.label}</button>`).join('');
   const o=opts.find(x=>x.k===st.sel), ta=document.getElementById(kind+'Msg'), to=document.getElementById(kind+'To');
   if(o){
-    ta.value=o.text();
+    ta.value=o.text(); document.getElementById(kind==='dep'?'warn-Deposit':'warn-Detail').classList.remove('on');
     to.innerHTML = '傳給：' + (o.to.length ? o.to.map(x=>`${icon(x.p.platform)} ${esc(who(x.p))}`).join('　') : '（這個時段還沒有人）');
   } else { ta.value=''; to.textContent=''; }
 }
@@ -552,7 +564,7 @@ function renderCalBanner(){
       <div class="muted" style="margin-top:4px">請先確定活動日期再加入。</div></div>`;
 }
 function renderLight(){
-  renderEvSel(); renderSlotPreview(); document.getElementById('inviteMsg').value=inviteMsg();
+  renderEvSel(); renderSlotPreview(); document.getElementById('inviteMsg').value=inviteMsg(); document.querySelectorAll('.editwarn').forEach(w=>w.classList.remove('on'));
   renderBoard(); renderGen('dep'); renderGen('det'); renderOnsite(); renderReminder(); renderCalBanner();
 }
 function renderAll(){
@@ -611,6 +623,8 @@ document.addEventListener('input', ev=>{
     if(el.dataset.bind==='dep.deadlineDate') e.dep.deadlineAuto=false;
     save(); renderLight(); return;
   }
+  const wmap={inviteMsg:'Invite',depMsg:'Deposit',detMsg:'Detail'};
+  if(wmap[el.id]){ document.getElementById('warn-'+wmap[el.id]).classList.add('on'); return; }
   if(el.dataset.tpl){ S.tpl[el.dataset.tpl]=el.value; save(); renderLight(); return; }
   const box=el.closest('.person');
   if(box && el.dataset.f){
@@ -663,6 +677,8 @@ document.addEventListener('click', async ev=>{
   if(t.dataset.toggle){ const [k,i]=t.dataset.toggle.split('|'); const p=e.seats[k].people[+i]; p.balancePaid=!p.balancePaid; save(); renderOnsite(); }
   if(t.dataset.sg!==undefined){ const box=t.closest('.person'), c=t.closest('.sugg')._list[+t.dataset.sg], p=seat(openKey).people[+box.dataset.p];
     p.account=c.account; p.platform=c.platform; if(c.lineNick) p.lineNick=c.lineNick; save(); renderSheet(); return; }
+  if(t.dataset.edittpl){ const d=document.querySelector('#tpl'+t.dataset.edittpl+' details'); d.open=true;
+    d.scrollIntoView({behavior:'smooth',block:'start'}); setTimeout(()=>d.querySelector('textarea').focus({preventScroll:true}),400); return; }
   if(t.dataset.ins){ const ta=document.querySelector(`[data-tpl="${t.dataset.ins}"]`), a=ta.dataset.pos!=null?+ta.dataset.pos:ta.value.length;
     ta.value=ta.value.slice(0,a)+t.dataset.v+ta.value.slice(a); ta.dataset.pos=a+t.dataset.v.length; ta.focus(); ta.selectionStart=ta.selectionEnd=a+t.dataset.v.length;
     S.tpl[t.dataset.ins]=ta.value; save(); renderLight(); }
