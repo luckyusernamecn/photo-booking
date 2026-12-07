@@ -275,6 +275,8 @@
   <section class="tab" id="t6">
     <div class="card">
       <h2>儲存狀態</h2>
+      <div class="row" style="margin-bottom:8px"><span>目前版本：<b id="appVer"></b></span>
+        <button class="btn ghost small" id="updBtn">🔄 檢查更新</button></div>
       <div id="storageInfo" class="muted"></div>
     </div>
     <div class="card">
@@ -808,7 +810,19 @@ function renderBackupWarn(){
   el.innerHTML = unsaved && days>=3
     ? `<div class="banner">💾 已經 ${days} 天沒有備份了，有新的資料還沒存到 iCloud。<button class="btn small" onclick="go('t6')">去備份</button></div>` : '';
 }
-if('serviceWorker' in navigator && location.protocol.startsWith('http')) navigator.serviceWorker.register('sw.js').catch(()=>{});
+const APP_VERSION = 'v8（記憶功能＋範本提示）';
+let swReg=null;
+if('serviceWorker' in navigator && location.protocol.startsWith('http')){
+  navigator.serviceWorker.register('sw.js',{updateViaCache:'none'}).then(r=>{ swReg=r; r.update().catch(()=>{}); }).catch(()=>{});
+  let reloaded=false;
+  navigator.serviceWorker.addEventListener('controllerchange',()=>{ if(!reloaded){ reloaded=true; location.reload(); } });
+  document.addEventListener('visibilitychange',()=>{ if(!document.hidden && swReg) swReg.update().catch(()=>{}); });
+}
+document.getElementById('appVer').textContent = APP_VERSION;
+document.getElementById('updBtn').onclick = async()=>{
+  try{ if(swReg) await swReg.update(); }catch(_){}
+  location.reload();
+};
 renderAll();
 initStorage();
 </script>
