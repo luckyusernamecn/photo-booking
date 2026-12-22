@@ -1,7 +1,9 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
-import { PLANES, makeMesh, sliceMesh, probe, nearby } from './core.js';
-import { VIEWS, PHOTO_REGIONS as PR, snap, missing, toModelZ, findSkin } from './photo.js';
+import { PLANES, makeMesh, sliceMesh, probe, nearby, bodyLoop } from './core.js';
+import { VIEWS, PHOTO_REGIONS as PR, snap, missing, toModelZ, findSkin, isTissue } from './photo.js';
+import { gunzip, volume, outline } from './labels.js';
+import { nerveOf } from './nerves.js';
 import { phantom } from './phantom.js';
 
 const SYS = { // 由大到小的繪製順序；warn = 需要避開的結構
@@ -24,6 +26,7 @@ async function load() {
 }
 const { meshes, credit } = await load();
 text('credit', credit ? `3D 模型：${credit}。真人切片：U.S. National Library of Medicine, Visible Human Project（經裁切、翻轉、對位、重組、壓縮）。` : '');
+const LAB = credit ? await fetch('data/lab/labels.json').then(r => r.json()).catch(() => null) : null;
 const skin = meshes.find(m => m.system === 'skin');
 // 範圍由骨骼位置決定；lack = 模型在該區沒有、但施打時要注意的結構。
 const byEn = n => meshes.filter(m => new RegExp(n, 'i').test(m.en ?? ''));
@@ -47,8 +50,9 @@ if (!REGIONS.length) REGIONS.push({ name: '假體', min: skin.min, max: skin.max
 
 // ---- 狀態 ----
 // p：目前位置（真人與模型各自的 mm 座標）；切換方向時三個切面都通過這一點。
-const S = { photo: !!credit, plane: 'axial', p: [0, 0, 0], focus: 30, off: new Set(), o: null, d: null };
+const S = { photo: !!credit, plane: 'axial', p: [0, 0, 0], focus: 30, deep: 100, off: new Set(), o: null, d: null, sel: null };
 const pv = { x: 0, y: 0, k: 1, side: 1 }; // 畫面中心（mm）與縮放（螢幕 px/mm）
+let L = null; // 目前部位的真人組織標籤
 let V = REGIONS[0], c, size, res = null, cuts = [], img = null, px = null;
 const ax = () => S.photo ? VIEWS[S.plane] : PLANES[S.plane];
 const flip = () => !S.photo && PLANES[S.plane].vUp ? -1 : 1;
@@ -61,7 +65,7 @@ scene.background = new THREE.Color('#1c2227');
 const ctl = new OrbitControls(cam, renderer.domElement);
 const lamp = new THREE.DirectionalLight(0xffffff, 2); cam.add(lamp);
 scene.add(cam, new THREE.HemisphereLight(0xffffff, 0x555566, 1.6));
-const clip = new THREE.Plane();
+const clip = new THREE.Plane(), clip2 = new THREE.Plane(); // clip2：只保留切面後方到部位邊界，遠處的身體不顯示
 const objs = meshes.map(m => {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(m.pos, 3)); g.setIndex(new THREE.BufferAttribute(m.idx, 1)); g.computeVertexNormals();
@@ -72,10 +76,40 @@ const quad = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMa
 const beam = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false }));
 const dotM = new THREE.Mesh(new THREE.SphereGeometry(3), new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false }));
 beam.renderOrder = dotM.renderOrder = 9; beam.frustumCulled = false; beam.visible = dotM.visible = false; scene.add(quad, beam, dotM);
-const draw3 = () => renderer.render(scene, cam); ctl.addEventListener('change', draw3);
+// 實心切面：把模型在切面上的輪廓填滿，畫成一張貼圖放在切面上
+const capC = document.createElement('canvas'), capT = new THREE.CanvasTexture(capC); capT.colorSpace = THREE.SRGBColorSpace; capT.anisotropy = 4;
+const cap = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ map: capT, alphaTest: .5, side: THREE.DoubleSide })); cap.visible = false; scene.add(cap);
+let caps = [], capAt = 0;
+const draw3 = () => { renderer.render(scene, cam); placeTag(); }; ctl.addEventListener('change', draw3);
+const path = (loops, f) => { const p = new Path2D(); for (const l of loops) { l.pts.forEach((q, i) => p[i ? 'lineTo' : 'moveTo'](...f(q))); if (l.closed) p.closePath(); } return p; };
+// 模型切面的畫法，2D 與 3D 共用
+function paint(g, cuts, f, lw) {
+  for (const { m, loops, body } of cuts) {
+    if (m === skin) { g.fillStyle = '#e9d58f'; for (const l of body ?? loops) g.fill(path([l], f)); } // 底色代表脂肪等未建模組織
+    const p = path(loops.filter(l => l.closed), f); g.fillStyle = SYS[m.system][1]; g.strokeStyle = '#0009'; g.lineWidth = lw; g.fill(p, 'evenodd'); g.stroke(p);
+  }
+  for (const { m, loops } of cuts) if (S.sel?.meshes.includes(m)) { const p = path(loops.filter(l => l.closed), f); g.fillStyle = '#ffd24a99'; g.fill(p, 'evenodd'); g.strokeStyle = '#ffd24a'; g.lineWidth = lw * 4; g.stroke(p); }
+}
+const cutAll = at => meshes.filter(m => m === skin || !S.off.has(m.system)).map(m => ({ m, loops: sliceMesh(m, S.plane, at) })).filter(x => x.loops.length).map(x => x.m === skin ? { ...x, body: x.loops.map(bodyLoop) } : x)
+  .sort((a, b) => ORDER.indexOf(a.m.system) - ORDER.indexOf(b.m.system));
+function paintCap() {
+  const { u, v } = PLANES[S.plane], far = v === 2 ? 200 : 1e3, lo = [skin.min[u], Math.max(skin.min[v], V.min[v] - far)], hi = [skin.max[u], Math.min(skin.max[v], V.max[v] + far)];
+  const w = hi[0] - lo[0], h = hi[1] - lo[1], k = Math.min(3, 2048 / Math.max(w, h));
+  capC.width = Math.round(w * k); capC.height = Math.round(h * k); capT.dispose();
+  paint(capC.getContext('2d'), caps, q => [(q[0] - lo[0]) * k, (hi[1] - q[1]) * k], 1.2); capT.needsUpdate = true;
+  cap.position.copy(quad.position).setComponent(u, (lo[0] + hi[0]) / 2).setComponent(v, (lo[1] + hi[1]) / 2); cap.quaternion.copy(quad.quaternion); cap.scale.set(w, h, 1);
+}
+// 剖開時把鏡頭轉到正對切面，方向與真人切片一致
+function face() {
+  if (!$('clip').checked) return;
+  const { u, v } = PLANES[S.plane], d = new THREE.Vector3(...{ axial: [0, -.35, -1], coronal: [0, -1, .1], sagittal: [1, 0, .1] }[S.plane]).normalize(), t = Math.tan(cam.fov * Math.PI / 360);
+  const far = Math.max((V.max[v] - V.min[v]) / 2 / t, (V.max[u] - V.min[u]) / 2 / t / cam.aspect) * 1.12, o = new THREE.Vector3(...c).setComponent(PLANES[S.plane].n, capAt);
+  ctl.target.copy(o); cam.position.copy(o).addScaledVector(d, far); ctl.update();
+}
 // 真人位置 → 模型位置：上下用骨骼標記，前後左右用該肢段外輪廓的比例。只是概略。
 function modelPos() {
   if (!S.photo) return S.p;
+  if (L?.toModel) { const q = [...PR[V.name].p]; q[ax().n] = S.p[ax().n]; return L.toModel(q); } // 同一具大體的 CT 骨骼對位
   const { box: b, p } = PR[V.name], z = toModelZ(S.p[2], V.name);
   const off = l => Math.max(l[0] - c[0], c[0] - l[1], 0) + Math.max(l[2] - c[1], c[1] - l[3], 0);
   const m = sliceMesh(skin, 'axial', toModelZ(p[2], V.name)).filter(l => l.pts.length > 20)
@@ -89,9 +123,12 @@ function sync3() {
   const x = new THREE.Vector3().setComponent(u, 1), y = new THREE.Vector3().setComponent(v, 1);
   quad.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, x.clone().cross(y)));
   quad.scale.set(V.max[u] - V.min[u], V.max[v] - V.min[v], 1);
-  const s = n === 1 ? 1 : -1; // 冠狀面移除前側，其餘移除上側／左側
-  clip.normal.set(0, 0, 0).setComponent(n, s); clip.constant = -s * p[n];
-  for (const o of objs) { o.visible = !S.off.has(o.userData.system); o.material.clippingPlanes = $('clip').checked ? [clip] : null; }
+  const s = n === 0 ? -1 : 1, on = $('clip').checked; // 水平面移除下方、冠狀面移除前方、矢狀面移除左側
+  clip.normal.set(0, 0, 0).setComponent(n, s); clip.constant = -s * p[n]; capAt = p[n];
+  clip2.normal.copy(clip.normal).negate(); clip2.constant = s * (s > 0 ? V.max[n] : V.min[n]);
+  for (const o of objs) { o.visible = !S.off.has(o.userData.system); o.material.clippingPlanes = on ? [clip, clip2] : null; }
+  quad.visible = !on; cap.visible = on; if (on) { caps = S.photo ? cutAll(p[n]) : cuts.length ? cuts : cutAll(p[n]); paintCap(); }
+  pin();
   draw3();
 }
 
@@ -111,15 +148,13 @@ function sheet(view, k) {
 async function loadSlice() {
   px = null;
   if (!S.photo) {
-    img = null; cuts = meshes.filter(m => !S.off.has(m.system)).map(m => ({ m, loops: sliceMesh(m, S.plane, S.p[PLANES[S.plane].n]) })).filter(x => x.loops.length)
-      .sort((a, b) => ORDER.indexOf(a.m.system) - ORDER.indexOf(b.m.system));
-    return draw2();
+    img = null; cuts = cutAll(S.p[PLANES[S.plane].n]); return draw2();
   }
   const view = S.plane, a = VIEWS[view], at = S.p[a.n], i = Math.round((at - a.first) / a.step), slow = setTimeout(() => text('tip', '載入切片中…'), 150);
   const mine = () => S.photo && S.plane === view && S.p[a.n] === at; // 等待期間可能已換到別張
   try {
     const t = await sheet(view, Math.floor(i / a.per));
-    if (mine()) { img = t[i % a.per]; text('tip', view === 'axial' && missing(at) ? '官方原始資料缺這一段（12 mm）' : ''); draw2(); }
+    if (mine()) { img = t[i % a.per]; text('tip', view === 'axial' && missing(at) ? '官方原始資料缺這一段（12 mm）' : ''); showSel(); draw2(); draw3(); }
   } catch { if (mine()) text('tip', '切片載入失敗，請再移動一次。'); } finally { clearTimeout(slow); }
 }
 const pixel = (x, y) => { // 輸入 mm
@@ -140,11 +175,12 @@ function draw2() {
   if (S.photo) {
     const a = VIEWS[S.plane]; if (img) g.drawImage(img, ...toS([0, a.v0]), a.w * a.px * k, a.h * a.px * k);
     if (v === 2) { const y = toS([0, 2430])[1]; if (12 * k > 14) { g.fillStyle = '#a3b0ba'; g.font = '12px system-ui'; g.textAlign = 'center'; g.fillText('官方原始資料缺 12 mm', W / 2, y + 4); } }
-  } else for (const { m, loops } of cuts) {
-    const path = ls => { const p = new Path2D(); for (const l of ls) { l.pts.forEach((q, i) => p[i ? 'lineTo' : 'moveTo'](...toS(q))); if (l.closed) p.closePath(); } return p; };
-    if (m === skin) { g.fillStyle = '#e9d58f'; for (const l of loops) g.fill(path([l])); } // 底色代表脂肪等未建模組織
-    const p = path(loops.filter(l => l.closed)); g.fillStyle = SYS[m.system][1]; g.strokeStyle = '#0009'; g.lineWidth = .7; g.fill(p, 'evenodd'); g.stroke(p);
-  }
+    if (mark) { // 選到的組織：半透明底 + 外框
+      const f = q => toS([mark.o[0] + q[0] * mark.step, mark.o[1] + q[1] * mark.step]), p = new Path2D(); for (const [q, w] of mark.segs) { p.moveTo(...f(q)); p.lineTo(...f(w)); }
+      const z = mark.step * k; g.globalAlpha = .28; g.drawImage(mark.fill, ...f([-.5, -.5]), mark.fill.width * z, mark.fill.height * z); g.globalAlpha = 1;
+      g.lineCap = 'round'; g.lineWidth = 4; g.strokeStyle = '#000'; g.stroke(p); g.lineWidth = 2; g.strokeStyle = '#ffd24a'; g.stroke(p); g.lineCap = 'butt';
+    }
+  } else paint(g, cuts, toS, .7);
   g.fillStyle = '#fff'; g.strokeStyle = '#000a'; g.lineWidth = 3; g.font = '14px system-ui'; g.textAlign = 'center';
   const label = (t, x, y) => { g.strokeText(t, x, y); g.fillText(t, x, y); };
   const L = { axial: ['右', '左', '前', '後'], coronal: ['右', '左', '頭', '腳'], sagittal: ['前', '後', '頭', '腳'] }[S.plane];
@@ -152,10 +188,10 @@ function draw2() {
   const bar = 50 * k > W / 3 ? 10 : 50; g.fillRect(W - 14 - bar * k, H - 14, bar * k, 2); label(`${bar} mm`, W - 14 - bar * k / 2, H - 20);
   if (res) {
     const at = t => toS([res.surface[u] + res.dir[u] * t, res.surface[v] + res.dir[v] * t]);
-    g.lineWidth = 2; g.strokeStyle = '#fff'; g.beginPath(); g.moveTo(...at(-15)); g.lineTo(...at(100)); g.stroke();
+    g.lineWidth = 2; g.strokeStyle = '#fff'; g.beginPath(); g.moveTo(...at(-15)); g.lineTo(...at(S.deep)); g.stroke();
     const flat = Math.abs(res.dir[u]) > Math.abs(res.dir[v]); // 橫向時數字放在線下方
     g.textAlign = flat ? 'center' : 'left'; g.font = '12px system-ui'; g.strokeStyle = '#000a'; g.lineWidth = 3;
-    for (let t = 0; t <= 100; t += 10) { const [x, y] = at(t); g.beginPath(); g.arc(x, y, 2.5, 0, 7); g.fill(); if (t % 20 === 0 && 20 * k > 22) flat ? label(t, x, y + 18) : label(t, x + 7, y + 4); }
+    for (let t = 0; t <= S.deep; t += 10) { const [x, y] = at(t); g.beginPath(); g.arc(x, y, 2.5, 0, 7); g.fill(); if (t % 20 === 0 && 20 * k > 22) flat ? label(t, x, y + 18) : label(t, x + 7, y + 4); }
     g.lineWidth = 4; g.strokeStyle = '#000'; g.beginPath(); g.arc(...at(S.focus), 8, 0, 7); g.stroke(); g.lineWidth = 2; g.strokeStyle = '#ffd24a'; g.stroke();
   }
 }
@@ -163,16 +199,36 @@ function draw2() {
 // ---- 探頭 ----
 const sw = s => { const e = el('span', { className: 'sw' }); e.style.background = SYS[s][1]; return e; };
 const note = t => el('p', { textContent: t });
+const along = (o, d, t) => o.map((x, i) => x + d[i] * t);
+const inBody = p => { const { u, v } = ax(), k = L?.at(p) ?? null; return k === null ? isTissue(pixel(p[u], p[v])) : k > 0; };
+// 體表位置：先用身體範圍粗找（不會被肺或腸道的空腔騙到），再用影像像素修正到約 0.25 mm
+function skinAt(o, d) {
+  const { u, v } = ax(), px = t => { const q = along(o, d, t); return pixel(q[u], q[v]); }, code = t => L?.at(along(o, d, t)) ?? null;
+  const k = code(0); if (k === null) return findSkin(px, 400);
+  let t = 0; const s = k > 0 ? -1 : 1; for (; Math.abs(t) < 400; t += s) { const a = code(t); if (a === null) return findSkin(px, 400); if (a > 0 !== k > 0) break; }
+  if (Math.abs(t) >= 400) return null;
+  for (let x = t - 6; x < t + 6; x += .25) if ([0, .5, 1].every(e => isTissue(px(x + e)))) return x;
+  return t;
+}
+// 探頭路徑上依序經過的組織
+function layersAt(r) {
+  const out = []; if (!L) return out;
+  for (let t = .5; t <= S.deep; t++) { const k = L.at(along(r.surface, r.dir, t)); if (!k) { if (t > 6) break; continue; } const e = out.findLast(x => x.k === k); if (e?.k === k && t - e.to < 4) e.to = t + .5; else out.push({ k, from: t - .5, to: t + .5 }); }
+  return out.filter(e => e.to - e.from > 2);
+}
 function measure() {
   const { u, v } = ax(), out = $('layers'); res = null; $('near').replaceChildren();
   if (S.o && S.photo) {
-    readPixels(); const at = t => pixel(S.o[u] + S.d[u] * t, S.o[v] + S.d[v] * t), t0 = findSkin(at);
+    readPixels(); const t0 = skinAt(S.o, S.d);
     if (t0 !== null) res = { surface: S.o.map((x, i) => x + S.d[i] * t0), dir: S.d };
   } else if (S.o) res = probe(meshes, skin, S.o, S.d);
   beam.visible = dotM.visible = !!res && !S.photo;
   if (!res) { out.replaceChildren(note(S.o ? '沒有碰到體表，請從身體邊緣重新拖曳。' : '')); return; }
   const F = res.surface.map((x, i) => x + res.dir[i] * S.focus); S.p[u] = F[u]; S.p[v] = F[v]; // 切換方向時通過焦點
-  if (S.photo) return strip(out);
+  if (S.photo) {
+    const w = layersAt(res).filter(l => l.k !== 2000); $('near').replaceChildren(el('div', { className: 'chips' }, ...w.map(l => { const i = infoOf(l.k); return el('button', { className: l.from <= S.focus && S.focus < l.to ? 'hit' : '', onclick: () => { select(i, { at: along(res.surface, res.dir, (l.from + l.to) / 2), keep: true }); setFocus(Math.round((l.from + l.to) / 2)); } }, `${i.zh} ${l.from.toFixed(0)}–${l.to.toFixed(0)}`); })));
+    return strip(out);
+  }
   beam.geometry.setFromPoints([new THREE.Vector3(...res.surface.map((x, i) => x - res.dir[i] * 20)), new THREE.Vector3(...F)]); dotM.position.set(...F);
   const layers = res.layers.filter(l => l.from < 100);
   out.replaceChildren(el('div', { className: 'chips' }, ...layers.map(l => el('button', { className: l.from <= S.focus && S.focus <= l.to ? 'hit' : '', onclick: () => setFocus(Math.round((l.from + Math.min(100, l.to)) / 2)) },
@@ -181,7 +237,7 @@ function measure() {
   $('near').replaceChildren(note((w.length ? '焦點 10 mm 內：' + w.map(x => `${x.mesh.name} ${x.dist.toFixed(0)} mm`).join('、') : '焦點 10 mm 內沒有模型收錄的血管或臟器') + `。模型缺少：${V.lack}。模型的皮膚位置不準，深度請用真人切片量。`));
 }
 function strip(out) { // 沿探頭方向的放大圖：左緣 = 體表，與下方滑桿對齊
-  const { u, v, px: mm, v0 } = VIEWS[S.plane], D = 100, W = $('dock').clientWidth - 24 || 400, H = 84, k = W / D, r = Math.min(devicePixelRatio, 2);
+  const { u, v, px: mm, v0 } = VIEWS[S.plane], D = S.deep, W = $('dock').clientWidth - 24 || 400, H = matchMedia('(max-width:760px)').matches ? 48 : 84, k = W / D, r = Math.min(devicePixelRatio, 2);
   const s = el('canvas', { width: W * r, height: H * r }), q = s.getContext('2d'); s.style.cssText = `width:${W}px;height:${H}px`; q.scale(r, r); q.save();
   q.translate(0, H / 2); q.scale(k * mm, k * mm); q.rotate(-Math.atan2(res.dir[v], res.dir[u])); q.translate(-res.surface[u] / mm, -(res.surface[v] - v0) / mm); q.drawImage(img, 0, 0); q.restore();
   q.fillStyle = '#000'; q.fillRect(S.focus * k - 2, 0, 4, H); q.fillStyle = '#ffd24a'; q.fillRect(S.focus * k - 1, 0, 2, H);
@@ -189,32 +245,121 @@ function strip(out) { // 沿探頭方向的放大圖：左緣 = 體表，與下�
   s.onclick = pick; out.replaceChildren(s);
 }
 function setFocus(v) { S.focus = v; $('focus').value = v; text('fv', `${v} mm`); measure(); draw2(); draw3(); }
-function clear() { S.o = null; res = null; $('dock').hidden = true; beam.visible = dotM.visible = false; }
+function clear() { S.o = null; if (S.deep !== 100) { S.deep = 100; $('focus').max = 100; } res = null; $('dock').hidden = true; beam.visible = dotM.visible = false; }
+
+// ---- 點選組織：3D 或切片都能點，標籤一律顯示在 3D 上 ----
+let mark = null, pinAt = null;
+const extraOf = i => Object.entries(LAB?.extra ?? {}).filter(([, e]) => e.mesh.includes(i)).map(([k]) => +k);
+function infoOf(k) { // 標籤代碼 → 說明
+  if (k === 2000) return { zh: '皮下脂肪、筋膜或未標示組織', meshes: [], codes: new Set() };
+  if (k === 2002) return { zh: '骨骼（未細分）', meshes: [], codes: new Set() };
+  const e = LAB.extra[k]; if (e) return { zh: e.zh, en: e.en, codes: new Set([k]), meshes: e.mesh.map(i => meshes[i]), one: k === 1211 };
+  return infoOfMesh(meshes[k - 1]);
+}
+function infoOfMesh(m) {
+  const i = meshes.indexOf(m), codes = new Set([i + 1, ...extraOf(i)]); if (/ rib\b/i.test(m.en ?? '')) codes.add(1216);
+  return { zh: m.name, en: m.en, sys: m.system, codes, meshes: [m] };
+}
+const inside = (l, q) => l.pts.reduce((s, a, i) => { const b = l.pts[(i + 1) % l.pts.length]; return (a[1] > q[1]) !== (b[1] > q[1]) && q[0] < (b[0] - a[0]) * (q[1] - a[1]) / (b[1] - a[1]) + a[0] ? !s : s; }, false);
+const hitCut = (cuts, q) => cuts.filter(x => x.m !== skin && x.loops.filter(l => l.closed && inside(l, q)).length % 2).map(x => x.m).reverse(); // 最上層在前
+const inSkin = (cuts, q) => !!cuts.find(x => x.m === skin)?.body.some(l => inside(l, q));
+// at = 在真人切片上點到的位置；at3 = 在模型上點到的位置；keep = 保留目前的探頭線
+function select(info, { at = null, at3 = null, keep = false } = {}) {
+  for (const o of objs) o.material.emissive.setHex(info?.meshes.includes(o.userData) ? 0x8a6a00 : 0);
+  S.sel = info && { ...info, at, at3, keep, note: '' };
+  if (S.photo && info?.codes.size && !at && L) { // 從模型點選：目前切片沒有就跳到最近一張有的
+    const { n, u, v } = ax(), r = $('pos'), q = L.mask(n, u, v, S.p[n], info.codes).any ? S.p[n] : L.nearest(n, info.codes, S.p[n], +r.min, +r.max, +r.step);
+    if (q === null) S.sel.note = '這一區的真人切片沒有標示這個構造。';
+    else if (q !== S.p[n]) { S.sel.at3 = null; r.value = q; go(q); return; }
+  }
+  if (!info) { mark = null; clear(); } else showSel();
+  if (cap.visible) paintCap(); pin(); draw2(); draw3();
+}
+// 目前切片上：標出範圍，並畫出離體表最短的路徑
+function showSel() {
+  mark = null; const s = S.sel; if (!s) return; s.depth = s.near = ''; if (!S.photo || !img) return tag();
+  const { n, u, v } = ax(), r = L && (s.codes.size || s.at) ? L.shallow(n, u, v, S.p[n], s.codes, s.at && Math.abs(s.at[n] - S.p[n]) < 3 ? s.at : null) : null;
+  if (r) {
+    const m = s.one || !s.codes.size ? r.mask : L.mask(n, u, v, S.p[n], s.codes).m;
+    if (s.codes.size) { const f = document.createElement('canvas'), q = f.getContext('2d'); f.width = r.w; f.height = r.h; const d = q.createImageData(r.w, r.h); m.forEach((x, i) => { if (x) d.data.set([255, 210, 74, 255], i * 4); }); q.putImageData(d, 0, 0); mark = { segs: outline(m, r.w, r.h), fill: f, o: r.o, step: r.step }; }
+    if (!s.keep) {
+      const d = r.hit.map((x, i) => x - r.skin[i]), l = Math.hypot(...d) || 1; S.o = r.hit; S.d = d.map(x => x / l); readPixels();
+      const t0 = skinAt(S.o, S.d); let a = Math.max(0, -(t0 ?? -l)), b = a;
+      if (s.codes.size) for (let t = 0, gap = 0; t < 200 && gap < 10; t++) if (s.codes.has(L.at(along(r.hit, S.d, t)))) { b = a + t + 1; gap = 0; } else gap++; // 容許中間夾 1 cm 內的筋膜或擦邊
+      S.deep = b > 95 ? 200 : 100; $('focus').max = S.deep; setFocus(Math.round((a + b) / 2));
+      s.depth = s.codes.size ? `${a.toFixed(0)}–${b.toFixed(0)} mm` : `約 ${a.toFixed(0)} mm`;
+      if (s.at && s.codes.size) { const e = L.skinNear(s.at), q = e.p.map((x, i) => x - s.at[i]), i = q.reduce((m, x, i) => Math.abs(x) > Math.abs(q[m]) ? i : m, 0); s.near = `${e.dist.toFixed(0)} mm，朝${[['右', '左'], ['前', '後'], ['頭', '腳']][i][+(q[i] > 0)]}側`; }
+    }
+  } else if (s.codes.size && L && !s.note) s.note = '目前切片沒有切到。';
+  tag();
+}
+function tag() {
+  const s = S.sel, t = $('tag'); t.hidden = $('dot').hidden = !s; if (!s) return;
+  const n = s.en && (!s.sys || s.sys === 'muscle') ? nerveOf(s.en) : null, row = (k, x) => el('div', {}, el('span', { textContent: k }), x);
+  $('info').replaceChildren(el('b', { textContent: s.zh }), ...[s.en && el('i', { textContent: s.en }), n && row('神經', n.nerve), n && row('神經根', n.root), s.sys && s.sys !== 'muscle' && row('類別', SYS[s.sys][0]), s.depth && row('此切面深度', s.depth), s.near && row('點選處離最近體表', s.near), s.note && el('p', { textContent: s.note })].filter(Boolean));
+}
+// 標籤錨點：優先放在切面上該構造的中央
+function pin() {
+  const s = S.sel; if (!s) return tag();
+  const { n, u, v } = PLANES[S.plane], ls = cap.visible ? caps.filter(x => s.meshes.includes(x.m)).flatMap(x => x.loops) : [];
+  if (s.at3) pinAt = new THREE.Vector3(...s.at3);
+  else if (ls.length) { const l = ls.reduce((a, b) => b.pts.length > a.pts.length ? b : a), q = [0, 1].map(i => l.pts.reduce((t, p) => t + p[i], 0) / l.pts.length); pinAt = new THREE.Vector3().setComponent(n, capAt).setComponent(u, q[0]).setComponent(v, q[1]); }
+  else if (s.meshes.length) { const m = s.meshes[0]; pinAt = new THREE.Vector3(...m.min.map((x, i) => (x + m.max[i]) / 2)); }
+  else { const q = s.at && L?.toModel ? L.toModel(s.at) : [...c]; if (cap.visible) q[n] = capAt; pinAt = new THREE.Vector3(...q); }
+  tag();
+}
+function placeTag() {
+  const t = $('tag'), d = $('dot'); if (!S.sel || !pinAt) return;
+  const q = pinAt.clone().project(cam), W = box.clientWidth, H = box.clientHeight, x = (q.x + 1) / 2 * W, y = (1 - q.y) / 2 * H, w = t.offsetWidth, h = t.offsetHeight;
+  d.style.transform = `translate(${x}px,${y}px)`; d.hidden = x < 0 || y < 0 || x > W || y > H;
+  const cx = Math.max(6, Math.min(W - w - 6, x - w / 2)), cy = Math.max(6, Math.min(H - h - 6, y - h / 2)), g = 14; // 依序試右、左、下、上，不蓋住點選處
+  const o = [[x + g, cy], [x - w - g, cy], [cx, y + g], [cx, y - h - g]], r = (x > W / 2 ? [o[1], o[0], o[2], o[3]] : o).find(([a, b]) => a >= 6 && b >= 6 && a + w <= W - 6 && b + h <= H - 6 && (a > 100 || b > 54)) ?? [x > W / 2 ? 6 : W - w - 6, x > W / 2 ? Math.max(Math.min(56, H - h - 6), cy) : cy];
+  t.style.transform = `translate(${r[0]}px,${r[1]}px)`;
+}
+const NEAR = [[0, 0], ...[5, 10].flatMap(r => Array.from({ length: 8 }, (_, i) => [r * Math.cos(i * Math.PI / 4), r * Math.sin(i * Math.PI / 4)]))]; // 沒點中時往外找 10 px
+const ray = new THREE.Raycaster(); let down3 = null;
+renderer.domElement.addEventListener('pointerdown', e => { $('menu').open = false; down3 = e.isPrimary ? [e.clientX, e.clientY] : null; });
+renderer.domElement.addEventListener('pointerup', e => {
+  if (!down3 || Math.hypot(e.clientX - down3[0], e.clientY - down3[1]) > 8) return; down3 = null;
+  const b = box.getBoundingClientRect(); ray.setFromCamera(new THREE.Vector2((e.clientX - b.left) / b.width * 2 - 1, 1 - (e.clientY - b.top) / b.height * 2), cam);
+  const { u, v } = PLANES[S.plane], on = cap.visible, h = on ? ray.intersectObject(cap)[0] : null, q = h && h.point.toArray(), q2 = q && [q[u], q[v]];
+  if (q && inSkin(caps, q2)) { const z = cam.position.distanceTo(h.point) * 2 * Math.tan(cam.fov * Math.PI / 360) / b.height, m = NEAR.map(d => hitCut(caps, [q2[0] + d[0] * z, q2[1] + d[1] * z])[0]).find(Boolean); return select(m ? infoOfMesh(m) : { zh: '脂肪或模型沒有的組織', meshes: [], codes: new Set() }, { at3: q }); }
+  const o = ray.intersectObjects(objs.filter(o => o.visible && o.userData !== skin)).find(x => !on || (clip.distanceToPoint(x.point) > 0 && clip2.distanceToPoint(x.point) > 0));
+  select(o ? infoOfMesh(o.object.userData) : null, { at3: o?.point.toArray() });
+});
+function tap2(w) {
+  const { u, v } = ax(); if (!S.photo) { const m = NEAR.map(d => hitCut(cuts, [w[u] + d[0] / pv.k, w[v] + d[1] / pv.k])[0]).find(Boolean); return select(m ? infoOfMesh(m) : null, { at3: m && w }); }
+  if (!L) return text('tip', '組織標籤載入中，請稍後再點。');
+  let k = L.at(w); if (k === 2000) for (const d of NEAR) { const q = [...w]; q[u] += d[0] / pv.k; q[v] += d[1] / pv.k; const j = L.at(q); if (j && j < 2000 && j !== 1211) { k = j; w = q; break; } }
+  select(k ? infoOf(k) : null, { at: w });
+}
 
 // ---- 影像上的操作：拖曳 = 放探頭；滾輪 = 換切片；雙指／Ctrl+滾輪 = 縮放；右鍵拖曳 = 平移 ----
-const touch = new Map(); let start = null, grab = false;
+const touch = new Map(); let start = null, grab = false, tapAt = null;
 const rel = e => { const b = cv.getBoundingClientRect(); return [e.clientX - b.left, e.clientY - b.top]; };
 const world = e => { const { n, u, v } = ax(), q = toW(...rel(e)), p = [0, 0, 0]; p[n] = S.p[n]; p[u] = q[0]; p[v] = q[1]; return p; };
 function zoom(f, x, y) { const a = toW(x, y); pv.k = Math.min(30, Math.max(.3, pv.k * f)); const b = toW(x, y); pv.x += a[0] - b[0]; pv.y += a[1] - b[1]; draw2(); }
 function pan(dx, dy) { pv.x -= dx / pv.k; pv.y -= flip() * dy / pv.k; draw2(); }
 function under(e) {
   if (S.photo) return;
-  const { u, v } = ax(), w = world(e), q = [w[u], w[v]], inside = l => l.pts.reduce((s, a, i) => {
-    const b = l.pts[(i + 1) % l.pts.length]; return (a[1] > q[1]) !== (b[1] > q[1]) && q[0] < (b[0] - a[0]) * (q[1] - a[1]) / (b[1] - a[1]) + a[0] ? !s : s; }, false);
-  text('tip', cuts.filter(x => x.loops.filter(l => l.closed && inside(l)).length % 2).map(x => x.m.name).reverse().slice(0, 3).join('、'));
+  const { u, v } = ax(), w = world(e); text('tip', hitCut(cuts, [w[u], w[v]]).map(m => m.name).slice(0, 3).join('、'));
 }
-cv.onpointerdown = e => { $('menu').open = false; cv.setPointerCapture(e.pointerId); touch.set(e.pointerId, rel(e)); grab = e.button === 2 || e.shiftKey; start = touch.size > 1 || grab ? null : world(e); };
+cv.onpointerdown = e => { $('menu').open = false; cv.setPointerCapture(e.pointerId); touch.set(e.pointerId, rel(e)); grab = e.button === 2 || e.shiftKey; start = touch.size > 1 || grab ? null : world(e); tapAt = start && rel(e); };
 cv.onpointermove = e => {
   under(e); const old = touch.get(e.pointerId); if (!old) return; const now = rel(e); touch.set(e.pointerId, now);
+  if (tapAt && Math.hypot(now[0] - tapAt[0], now[1] - tapAt[1]) > 8) tapAt = null;
   if (grab) return pan(now[0] - old[0], now[1] - old[1]);
   if (touch.size > 1) {
     const o = [...touch].find(([id]) => id !== e.pointerId)[1], dist = q => Math.hypot(q[0] - o[0], q[1] - o[1]);
     pan((now[0] - old[0]) / 2, (now[1] - old[1]) / 2); return zoom(dist(now) / Math.max(1, dist(old)), (now[0] + o[0]) / 2, (now[1] + o[1]) / 2);
   }
   if (!start || (S.photo && !img)) return; const w = world(e), d = w.map((x, i) => x - start[i]), l = Math.hypot(...d); if (l < 3 || l * pv.k < 12) return;
-  S.o = start; S.d = d.map(x => x / l); measure(); draw2(); draw3();
+  const back = S.photo && (readPixels(), inBody(start) && !inBody(w)); // 從體內往外拖：反過來當成由體表往內
+  if (S.sel) S.sel.keep = true; S.o = back ? w : start; S.d = d.map(x => x / l * (back ? -1 : 1)); measure(); draw2(); draw3();
 };
-cv.onpointerup = cv.onpointercancel = e => { touch.delete(e.pointerId); grab = false; start = null; if (S.o && $('dock').hidden) { $('dock').hidden = false; measure(); draw2(); } };
+cv.onpointerup = cv.onpointercancel = e => {
+  const tapped = tapAt && start && e.type === 'pointerup' ? start : null; touch.delete(e.pointerId); grab = false; start = tapAt = null; if (tapped) return tap2(tapped);
+  if (S.o && $('dock').hidden) { $('dock').hidden = false; measure(); draw2(); } };
 cv.oncontextmenu = e => e.preventDefault();
 let roll = 0;
 cv.addEventListener('wheel', e => {
@@ -224,14 +369,16 @@ cv.addEventListener('wheel', e => {
 }, { passive: false });
 
 // ---- 控制 ----
-function go(x) { clear(); S.p[ax().n] = x; showPos(); loadSlice(); draw2(); sync3(); }
+let wait3 = 0; const later3 = () => { cancelAnimationFrame(wait3); wait3 = requestAnimationFrame(sync3); };
+function go(x) { clear(); mark = null; if (S.sel) Object.assign(S.sel, { at: null, at3: null, keep: false, depth: '', near: '', note: '' }); S.p[ax().n] = x; showPos(); loadSlice(); draw2(); later3(); }
 function showPos() { const { n } = ax(), r = $('pos'); text('posv', `${Math.round((S.p[n] - +r.min) / (r.max - r.min) * 100)}%`); r.setAttribute('aria-valuetext', $('posv').textContent); }
 function setPlane(p) {
-  S.plane = p; clear(); const { n, u, v } = ax(), r = $('pos'), W = cv.clientWidth, H = cv.clientHeight;
+  S.plane = p; clear(); mark = null; if (S.sel) Object.assign(S.sel, { at: null, at3: null, keep: false, depth: '', near: '', note: '' }); const { n, u, v } = ax(), r = $('pos'), W = cv.clientWidth, H = cv.clientHeight;
   let lo, hi, step = 1;
   if (S.photo) {
     const R = PR[V.name], h = R.w / 2; step = VIEWS[p].step;
     [lo, hi] = n === 2 ? R.z : [R.p[n] - h, R.p[n] + h]; lo = snap(p, lo); hi = snap(p, hi); S.p[n] = Math.max(lo, Math.min(hi, snap(p, S.p[n])));
+    if (S.sel?.codes.size && L && !L.mask(n, u, v, S.p[n], S.sel.codes).any) S.p[n] = L.nearest(n, S.sel.codes, S.p[n], lo, hi, step) ?? S.p[n];
     Object.assign(pv, { x: R.p[u], y: v === 2 ? (R.z[0] + R.z[1]) / 2 : R.p[v], k: v === 2 ? Math.min(W / R.w, H / (R.z[1] - R.z[0])) : Math.min(W, H) / R.w });
   } else {
     lo = Math.floor(V.min[n]); hi = Math.ceil(V.max[n]); S.p[n] = Math.round(Math.max(lo, Math.min(hi, S.p[n])));
@@ -241,7 +388,7 @@ function setPlane(p) {
   r.classList.toggle('up', !S.photo && p === 'axial'); // 模型的 z 往上遞增，滑桿上端固定為頭側
   const E = { axial: ['頭', '腳'], coronal: ['前', '後'], sagittal: ['右', '左'] }[p]; text('e0', E[0]); text('e1', E[1]);
   for (const b of $('planes').children) b.setAttribute('aria-pressed', b.dataset.p === p);
-  img = null; text('tip', ''); showPos(); draw2(); loadSlice(); sync3();
+  img = null; text('tip', ''); showPos(); draw2(); loadSlice(); sync3(); face(); draw3();
 }
 function setMode(photo) {
   S.photo = photo && !!PR[V.name]; $('mp').setAttribute('aria-pressed', S.photo); $('mm').setAttribute('aria-pressed', !S.photo);
@@ -251,7 +398,13 @@ function setRegion(r) {
   V = r; c = r.min.map((x, i) => (x + r.max[i]) / 2); size = Math.max(...r.max.map((x, i) => x - r.min[i]));
   for (const b of $('regions').children) b.setAttribute('aria-pressed', b.textContent === r.name); text('now', r.name);
   ctl.target.set(...c); cam.position.set(c[0] - size * .5, c[1] - size * 1.9, c[2] + size * .7); cam.near = size / 50; cam.updateProjectionMatrix(); ctl.update();
-  setMode(S.photo);
+  L = null; select(null); setMode(S.photo); loadLab(r.name);
+}
+const labs = new Map();
+async function loadLab(name) {
+  const m = LAB?.regions.find(r => r.name === name); if (!m) return;
+  if (!labs.has(name)) labs.set(name, fetch('data/lab/' + m.file).then(r => { if (!r.ok) throw r.status; return r.arrayBuffer(); }).then(gunzip).then(b => volume(m, b)));
+  try { const v = await labs.get(name); if (V.name === name) { L = v; if (S.photo) { sync3(); face(); draw3(); } } } catch { labs.delete(name); text('tip', '組織標籤載入失敗，請重選部位。'); }
 }
 for (const [p, t] of [['axial', '水平'], ['coronal', '冠狀'], ['sagittal', '矢狀']]) { const b = el('button', { textContent: t, onclick: () => setPlane(p) }); b.dataset.p = p; $('planes').append(b); }
 for (const r of REGIONS) $('regions').append(el('button', { textContent: r.name, onclick: () => { setRegion(r); $('menu').open = false; } }));
@@ -261,7 +414,7 @@ for (const s of ORDER.filter(s => meshes.some(m => m.system === s))) {
 }
 $('pos').oninput = e => go(+e.target.value);
 $('mp').onclick = () => { setMode(true); $('menu').open = false; }; $('mm').onclick = () => { setMode(false); $('menu').open = false; }; $('mp').disabled = !credit;
-$('clip').onchange = sync3; $('focus').oninput = e => setFocus(+e.target.value); $('close').onclick = () => { clear(); draw2(); draw3(); };
+$('clip').onchange = () => { sync3(); face(); draw3(); }; $('untag').onclick = () => select(null); $('focus').oninput = e => setFocus(+e.target.value); $('close').onclick = () => { if (S.sel) S.sel.keep = true; clear(); draw2(); draw3(); };
 new ResizeObserver(() => { const w = box.clientWidth, h = box.clientHeight; renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); draw3(); }).observe(box);
 new ResizeObserver(() => { const s = Math.min(cv.clientWidth, cv.clientHeight); if (s && pv.side) pv.k *= s / pv.side; pv.side = s; if (res && S.photo) strip($('layers')); draw2(); }).observe(cv);
 setRegion(REGIONS.find(r => r.name === '腰') ?? V);

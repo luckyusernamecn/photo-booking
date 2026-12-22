@@ -139,3 +139,14 @@ export function nearby(meshes, p, r) {
   }
   return out.sort((a, b) => a.dist - b.dist);
 }
+
+// 模型皮膚是內外兩層；有些切面兩層會連成一條封閉的細帶。取其中圍出最大面積的那一段當作身體外輪廓。
+export function bodyLoop(l) {
+  const p = l.pts, n = p.length, X = (a, b) => (a[0] * b[1] - a[1] * b[0]) / 2; if (n < 60) return l;
+  const s = new Float64Array(n * 2 + 1); let len = 0; for (let i = 0; i < n * 2; i++) s[i + 1] = s[i] + X(p[i % n], p[(i + 1) % n]);
+  for (let i = 0; i < n; i++) len += Math.hypot(p[i][0] - p[(i + 1) % n][0], p[i][1] - p[(i + 1) % n][1]);
+  if (2 * Math.abs(s[n]) / len > 6) return l;
+  let best = 0, at = [0, n - 1]; const step = Math.max(1, Math.floor(n / 500));
+  for (let i = 0; i < n; i += step) for (let j = i + 2; j < i + n; j += step) { const a = Math.abs(s[j] - s[i] + X(p[j % n], p[i])); if (a > best) { best = a; at = [i, j]; } }
+  return { closed: true, pts: Array.from({ length: at[1] - at[0] + 1 }, (_, k) => p[(at[0] + k) % n]) };
+}

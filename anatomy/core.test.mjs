@@ -1,7 +1,9 @@
 import { existsSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
-import { sliceMesh, probe, nearby, makeMesh } from './core.js';
+import { sliceMesh, probe, nearby, makeMesh, bodyLoop } from './core.js';
+import { volume } from './labels.js';
+import { nerveOf } from './nerves.js';
 import { phantom, cylinder } from './phantom.js';
 const M = phantom(), near = (a, b, e = 0.1) => assert.ok(Math.abs(a - b) <= e, `${a} vs ${b}`);
 const area = p => Math.abs(p.reduce((s, [x, y], i) => { const [X, Y] = p[(i + 1) % p.length]; return s + x * Y - X * y; }, 0) / 2);
@@ -46,4 +48,25 @@ test('每個部位的三個方向都有對應的切片檔', () => {
     const i = (snap(name, r.p[a.n]) - a.first) / a.step;
     assert.ok(Number.isInteger(i) && i >= 0 && i < a.count); assert.ok(existsSync(new URL(`data/vh/${a.key}_${Math.floor(i / a.per)}.webp`, import.meta.url)));
   }
+});
+
+test('皮膚兩層連成細帶時仍能還原身體外輪廓', () => {
+  const arc = (r, a, b, n) => Array.from({ length: n }, (_, i) => { const t = a + (b - a) * i / (n - 1); return [r * Math.cos(t), r * Math.sin(t)]; });
+  const band = { closed: true, pts: [...arc(100, .05, 6.23, 200), ...arc(98, 6.23, .05, 200)] };
+  const q = bodyLoop(band).pts, area = Math.abs(q.reduce((s, a, i) => { const b = q[(i + 1) % q.length]; return s + (a[0] * b[1] - a[1] * b[0]) / 2; }, 0));
+  assert.ok(area > 0.97 * Math.PI * 1e4, String(area));
+});
+test('標籤體積：體表距離、最近切片、缺片不當成空氣', () => {
+  const n = [40, 40, 12], a = new Uint16Array(40 * 40 * 12);
+  for (let z = 0; z < 12; z++) if (z !== 6) for (let y = 0; y < 40; y++) for (let x = 0; x < 40; x++) { const r = Math.hypot(x - 19.5, y - 19.5); a[(z * 40 + y) * 40 + x] = r < 6 && z > 2 ? 5 : r < 15 ? 2000 : 0; }
+  const v = volume({ n, o: [0, 0, 100] }, a.buffer), c = new Set([5]);
+  const s = v.shallow(2, 0, 1, 110, c, null), d = Math.hypot(...s.skin.map((q, i) => q - s.hit[i])); assert.ok(d > 16 && d < 21, String(d));
+  assert.equal(v.nearest(2, c, 100, 100, 122, 2), 106);
+  assert.equal(v.at([40, 40, 112]), null);
+  const w = v.shallow(1, 0, 2, 40, c, null); assert.equal(w.skin[2], w.hit[2]); // 冠狀面：往兩側找到體表，不是往缺片
+  const e = v.skinNear([40, 40, 110]); assert.ok(e.dist > 27 && e.dist < 33, String(e.dist));
+});
+test('神經支配：易混淆的肌肉不互相誤配', () => {
+  const R = { 'Right coracobrachialis': 'C5–C7', 'Right brachialis': 'C5–C6（C7）', 'Right extensor digitorum longus': 'L5–S1', 'Right extensor digitorum': 'C7–C8', 'Right flexor digitorum brevis of foot': 'S1–S3', 'Long head of right biceps femoris': 'L5–S2', 'Long head of right biceps brachii': 'C5–C6', 'Right semispinalis capitis': 'C1–C6', 'Right infraspinatus muscle': 'C5–C6', 'Abductor digiti minimi of right foot': 'S2–S3', 'Abductor digiti minimi of right hand': 'C8–T1' };
+  for (const [k, r] of Object.entries(R)) assert.equal(nerveOf(k)?.root, r, k);
 });
