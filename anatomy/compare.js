@@ -55,16 +55,33 @@ export function simulate({ rgb, code, isBone, width, depth, step = .25 }) {
 // 真人超音波範例（不同人；DeepACSA 資料集，CC BY 4.0）
 export const EXAMPLES = [[/rectus femoris/i, 'rf', '股直肌，大腿橫切'], [/medial head of .*gastrocnemius/i, 'gm', '腓腸肌內側頭，小腿橫切'], [/lateral head of .*gastrocnemius/i, 'gl', '腓腸肌外側頭，小腿橫切']];
 
-// 清晰 MRI：每張冠狀切面一個 WebP 打成一包 → 體積（與 reslice 相同的排列）
-export async function hdVolume({ n: [X, Y, Z] }, buf, tick) {
-  const h = new DataView(buf), V = new Uint8Array(X * Y * Z), g = new OffscreenCanvas(X, Z).getContext('2d', { willReadFrequently: true }); let at = 4 + 4 * Y;
-  for (let y = 0; y < Y; y++) { const l = h.getUint32(4 + 4 * y, true), b = await createImageBitmap(new Blob([new Uint8Array(buf, at, l)], { type: 'image/webp' })); at += l; g.drawImage(b, 0, 0); b.close(); const d = g.getImageData(0, 0, X, Z).data; for (let i = 0, k = y * X * Z; i < X * Z; i++) V[k + i] = d[i * 4]; if (y % 16 === 0) tick?.(y / Y); }
+// 清晰 MRI：沿原始切面方向（ax：0 矢狀、1 冠狀、2 水平）一張一個 WebP 打成一包 → 體積（與 reslice 相同的排列）
+export async function hdVolume({ n: [X, Y, Z], ax = 1 }, buf, tick) {
+  const h = new DataView(buf), V = new Uint8Array(X * Y * Z), N = [X, Y, Z][ax], w = ax ? X : Y, H = ax === 2 ? Y : Z, g = new OffscreenCanvas(w, H).getContext('2d', { willReadFrequently: true });
+  const [p, q, r] = ax === 1 ? [1, X, X * Z] : ax === 2 ? [1, X * Z, X] : [X * Z, X, 1]; let at = 4 + 4 * N; // 橫、直、切面方向在體積裡的間隔
+  for (let i = 0; i < N; i++) {
+    const l = h.getUint32(4 + 4 * i, true), b = await createImageBitmap(new Blob([new Uint8Array(buf, at, l)], { type: 'image/webp' })); at += l; g.drawImage(b, 0, 0); b.close();
+    const d = g.getImageData(0, 0, w, H).data; for (let y = 0, j = 0; y < H; y++) for (let x = 0; x < w; x++, j += 4) V[i * r + y * q + x * p] = d[j]; if (i % 16 === 0) tick?.(i / N);
+  }
   return V;
 }
+// 名稱標籤的一張切面。n = 方向、f = 影像體積裡的格數；標籤格點較粗，依比例換算
+export function labSlice(lab, { n: N, ln: M }, n, f) {
+  const [u, v] = [[1, 2], [0, 2], [0, 1]][n], st = [1, M[0], M[0] * M[1]], k = Math.max(0, Math.min(M[n] - 1, Math.floor((f + .5) * M[n] / N[n]))), w = M[u], h = M[v], id = new Uint8Array(w * h);
+  for (let y = 0; y < h; y++) for (let x = 0; x < w; x++) id[y * w + x] = lab[k * st[n] + y * st[v] + x * st[u]]; return { id, w, h };
+}
+// 含有這些標籤、離 f 最近的切面（格數）；太小的擦邊不算
+export function labNear(lab, { n: N, ln: M }, n, ids, f) {
+  const c = new Uint32Array(M[n]), A = M[0] * M[1]; for (let i = 0; i < lab.length; i++) if (ids.has(lab[i])) c[n === 0 ? i % M[0] : n === 1 ? Math.floor(i % A / M[0]) : Math.floor(i / A)]++;
+  const top = Math.max(...c); if (!top) return null; let best = null; for (let k = 0; k < M[n]; k++) if (c[k] >= Math.min(20, top)) { const q = (k + .5) * N[n] / M[n] - .5; if (best === null || Math.abs(q - f) < Math.abs(best - f)) best = q; } return best;
+}
 // 切面上一點到最近體表的距離。體外 = 從畫面邊緣連進來的黑色背景（建檔時已去背景，身體內不低於 24）
-export function outsideDist(s, x, y) {
-  const { w, h, d, px, py } = s, i0 = Math.round(y) * w + Math.round(x); if (x < 0 || y < 0 || x > w - 1 || y > h - 1) return null;
-  if (!s.out) { const o = s.out = new Uint8Array(w * h), q = []; const add = i => { if (!o[i] && d[i * 4] < 13) { o[i] = 1; q.push(i); } }; for (let a = 0; a < w; a++) { add(a); add((h - 1) * w + a); } for (let b = 0; b < h; b++) { add(b * w); add(b * w + w - 1); }
-    while (q.length) { const i = q.pop(), a = i % w; if (a) add(i - 1); if (a < w - 1) add(i + 1); if (i >= w) add(i - w); if (i < w * (h - 1)) add(i + w); } }
-  if (s.out[i0]) return null; let best = null; for (let i = 0; i < w * h; i++) if (s.out[i]) { const a = i % w, b = (i - a) / w, t = Math.hypot((a - x) * px, (b - y) * py); if (!best || t < best.d) best = { d: t, x: a, y: b }; } return best;
+export function outsideDist(s, x, y) { // cut = [上, 下]：身體在這一側是被影像裁斷的，緊貼邊緣的黑條不是皮膚
+  const { w, h, d, px, py, cut = [0, 0] } = s, i0 = Math.round(y) * w + Math.round(x); if (x < 0 || y < 0 || x > w - 1 || y > h - 1) return null;
+  if (!s.out) {
+    const o = s.out = new Uint8Array(w * h), q = [], add = i => { if (!o[i] && d[i * 4] < 13) { o[i] = 1; q.push(i); } }; for (let a = 0; a < w; a++) { if (!cut[0]) add(a); if (!cut[1]) add((h - 1) * w + a); } for (let b = 0; b < h; b++) { add(b * w); add(b * w + w - 1); }
+    while (q.length) { const i = q.pop(), a = i % w; if (a) add(i - 1); if (a < w - 1) add(i + 1); if (i >= w) add(i - w); if (i < w * (h - 1)) add(i + w); }
+    for (const [on, b0, t] of [[cut[0], 0, 1], [cut[1], h - 1, -1]]) if (on) for (let a = 0, m = Math.min(h - 1, Math.ceil(8 / py)); a < w; a++) { let n = 0; while (n <= m && o[(b0 + n * t) * w + a]) n++; if (n <= m) while (n--) o[(b0 + n * t) * w + a] = 2; } // 2 = 影像外，不當體表
+  }
+  if (s.out[i0]) return null; let best = null; for (let i = 0; i < w * h; i++) if (s.out[i] === 1) { const a = i % w, b = (i - a) / w, t = Math.hypot((a - x) * px, (b - y) * py); if (!best || t < best.d) best = { d: t, x: a, y: b }; } return best;
 }

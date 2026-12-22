@@ -9,7 +9,11 @@
 - **載入**：先讀清單，照片就能用；3D 在背景下載與建立。模型由 `tools/pack.py` 壓縮（21.7 → 4.8 MB，誤差 0.03 mm），`core.js` 的 `unpack` 還原，`tools/unpack.py` 是 Python 版。未壓縮的 `body.bin` 在 git 歷史 `aec2a1a`，或由 `tools/build.py` 重建。
 - `vendor/three.min.js` 是用 esbuild 把 three.js 用到的類別與 OrbitControls 打包縮小（`--bundle --minify --format=esm`）；要用新的類別時，先把它加進匯出清單重新打包。
 - **逐層透明**：3D 右側滑桿由淺到深讓構造變透明。順序依 manifest 的 `d`（離模型皮膚的距離，`tools/layers.py` 產生），只排先後，不能當深度。選取構造時自動調到看得見，整條高亮，環線是切面位置。
-- **清晰 MRI**（`data/hd/`，`tools/hd/`）：另外兩位真人的高解析掃描。髖到足：zenodo 17591604（CC BY 4.0，T1，0.71×0.71×1 mm）；腰椎：SPIDER，zenodo 10159290（CC BY 4.0，T2 SPACE，0.47×0.47×0.9 mm）。切面位置用骨骼標記內插，只是概略對應；已去背景，點一下量到同一切面上最近體表的距離。髖、膝、小腿影像上的橫線是分段掃描的接縫。
+- **清晰 MRI**（`data/hd/`，`tools/hd/`）：多位真人的高解析掃描，九個部位共 26 份，`hd.json` 的 `scans` 記錄部位、T1/T2、方向（`ax`＝原始切面方向）、骨骼標記對應（`z`、`p`）與來源。切面位置只是概略對應照片；肘的前臂旋轉角度與照片不同。
+  - 來源：髖到足 T1 為 zenodo 17591604（`leg`）；腰為 SPIDER，zenodo 10159290（`spider`）；其餘為 TotalSegmentator MRI，zenodo 14710732（`ts`，非商業）。
+  - 缺口：肩沒有合適的 T1；小腿沒有可信的 T2；髖 T2 只有冠狀且沒拍到皮膚（`skin:false`，不給深度）。
+  - 名稱（`*.lab.bin`，gzip 的 uint8 體積；代碼對照在 `hd.json` 的 `names`，左側＝代碼＋180）：MuscleMap 發布的權重（zenodo 21929873，MIT）自動辨識、資料集附的骨骼標註、手動種子點區域成長三者合併，部分肌肉合併成群，可能有誤。頸椎水平面的節數由喉與甲狀腺位置推估。
+  - 深度：同一切面上最近體表的距離；上下裁斷側的黑邊不算體表。
 - **MRI 對照**（`data/mri/`）：同一具大體冷凍前的 T1、T2（冠狀掃描，1.875 mm、層距 4 mm），變形對位到切片。外形對得較準，內部構造可能差幾 mm 到 1 cm 左右；肘、腕手沒有完整掃到。
 - **超音波對照**（`compare.js`）：由照片與組織範圍算出的模擬圖，不是實際掃描。`data/us/` 是三張真人範例。
 - **神經支配**（`nerves.js`）：依常見教科書整理，各書的神經根範圍可能差一節。
@@ -25,4 +29,6 @@
 - BodyParts3D, © The Database Center for Life Science licensed under CC Attribution 4.0 International（經篩選、簡化、加上中文名稱）
 - U.S. National Library of Medicine, Visible Human Project（切片照片經裁切、翻轉、壓縮；冷凍 CT 用於對位與標籤）
 - 真人超音波：DeepACSA training images, Paul Ritsche, CC BY 4.0, https://doi.org/10.5281/zenodo.5799204（裁切並加上範圍線）
+- 清晰 MRI：zenodo.org/records/17591604（CC BY 4.0）；SPIDER, zenodo.org/records/10159290（CC BY 4.0）；TotalSegmentator MRI dataset, zenodo.org/records/14710732（CC BY-NC-SA 2.0，衍生的影像與標籤沿用同一授權）；均經裁切、翻轉、調整亮度、去背景、壓縮
+- MuscleMap 模型權重：zenodo.org/records/21929873（MIT）；McKay et al., J Imaging 2024, 10(11):262
 - three.js（MIT，見 `vendor/LICENSE`）

@@ -15,6 +15,7 @@ html,body{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}#panel
 .rail{display:flex;flex-direction:column;align-items:center;padding:8px 0;gap:4px;font-size:14px;color:var(--mut)}
 .rail input{flex:1;width:44px;min-height:0;margin:0;writing-mode:vertical-lr;direction:ltr;accent-color:var(--ac);touch-action:none}#pos.up{direction:rtl}
 .rail output{font-variant-numeric:tabular-nums;font-size:13px}
+#seq{position:absolute;left:8px;top:8px;display:flex;gap:6px}#seq[hidden]{display:none}#seq button{min-height:36px;min-width:44px;padding:0 10px;font-size:14px;background:#000a;color:#c5ced5}#seq button[aria-pressed=true]{color:var(--ac);border-color:var(--ac)}
 #tip{font-size:13px;position:absolute;left:10px;bottom:8px;max-width:60%;pointer-events:none;text-shadow:0 0 4px #000,0 0 4px #000}
 #dock{grid-column:1/-1;position:relative;padding:8px 12px;border-top:1px solid var(--line)}
 #dock canvas{display:block;cursor:pointer}#focus{display:block;width:100%;margin:4px 0;height:24px;accent-color:var(--ac)}
@@ -51,7 +52,7 @@ p{margin:4px 0;color:var(--mut);font-size:13px}[hidden]{display:none!important}
 <section id="v2" aria-label="切面">
 <div id="planes"></div>
 <div id="mods" role="group" aria-label="影像種類"></div>
-<div id="view"><canvas id="cv"></canvas><div id="tip"></div></div>
+<div id="view"><canvas id="cv"></canvas><div id="seq" role="group" aria-label="MRI 種類與名稱" hidden></div><div id="tip"></div></div>
 <div class="rail"><span id="e0"></span><input type="range" id="pos" aria-label="切片位置"><span id="e1"></span><output id="posv"></output></div>
 <div id="dock" hidden><div id="dhead"><output id="fv">30 mm</output><span>僅供學習，治療前以超音波量病人本人</span><button id="close" aria-label="關閉量測">✕</button></div>
 <div id="layers"></div><input type="range" id="focus" min="0" max="100" value="30" aria-label="焦點深度"><div id="near"></div></div>

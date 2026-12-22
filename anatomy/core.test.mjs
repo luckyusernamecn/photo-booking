@@ -107,10 +107,18 @@ test('神經從神經根連到起點；支配肌肉對應正確', () => {
   assert.equal(of('Right adductor magnus'), 'obturator nerve,sciatic nerve'); assert.equal(of('Right deltoid'), 'axillary nerve'); assert.equal(of('Right gluteus maximus'), 'inferior gluteal nerve'); assert.equal(of('Right serratus anterior'), 'long thoracic nerve');
   assert.ok(DIRECT['brachial plexus'].test(nerveOf('Right subscapularis').nerve) && !DIRECT['brachial plexus'].test(nerveOf('Right internal oblique').nerve));
 });
-import { outsideDist } from './compare.js';
+import { outsideDist, labSlice, labNear } from './compare.js';
 test('清晰 MRI：檔案齊全、對應單調、體表距離正確', () => {
-  const H = JSON.parse(readFileSync(new URL('data/hd/hd.json', import.meta.url))); assert.ok(H.length >= 5);
-  for (const m of H) { const b = readFileSync(new URL('data/hd/' + m.file, import.meta.url)); assert.equal(b.readUInt32LE(0), m.n[1]); let t = 4 + 4 * m.n[1]; for (let i = 0; i < m.n[1]; i++) t += b.readUInt32LE(4 + 4 * i); assert.equal(t, b.length); assert.ok(m.z.every((q, i) => !i || (q[0] > m.z[i - 1][0] && q[1] > m.z[i - 1][1])), m.name); const c = PHOTO_REGIONS[m.name].p; if (m.z.length > 1) assert.ok(m.p.every((x, i) => x > 0 && x < m.n[i] * m.s[i]), m.name); assert.ok(c); }
+  const { scans: H, names: N } = JSON.parse(readFileSync(new URL('data/hd/hd.json', import.meta.url))), M = JSON.parse(readFileSync(new URL('data/manifest.json', import.meta.url))).structures; assert.equal(H.length, 26);
+  assert.deepEqual([...new Set(H.map(m => m.name))].sort(), Object.keys(PHOTO_REGIONS).sort()); // 每個部位都有
+  for (const m of H) {
+    const b = readFileSync(new URL('data/hd/' + m.file, import.meta.url)), c = m.n[m.ax]; assert.equal(b.readUInt32LE(0), c); let t = 4 + 4 * c; for (let i = 0; i < c; i++) t += b.readUInt32LE(4 + 4 * i); assert.equal(t, b.length); assert.ok(['T1', 'T2'].includes(m.seq));
+    assert.ok(m.z.length > 1 && m.z.every((q, i) => !i || (q[0] > m.z[i - 1][0] && q[1] > m.z[i - 1][1])), m.file); assert.ok(m.p.every((x, i) => x > -5 && x < m.n[i] * m.s[i] + 5), m.file);
+    const l = gunzipSync(readFileSync(new URL('data/hd/' + m.lab, import.meta.url))), ids = new Set(l); assert.equal(l.length, m.ln[0] * m.ln[1] * m.ln[2]); ids.delete(0); assert.ok(ids.size >= 3, m.file); for (const i of ids) { assert.ok(m.ids.includes(i), `${m.file} ${i}`); assert.ok(N[i > 180 ? i - 180 : i]?.[0], `${m.file} ${i}`); }
+  }
+  for (const [i, [zh, , r, l]] of Object.entries(N)) { for (const k of r) assert.doesNotMatch(M[k].en, /\bleft\b/i, `${i} ${zh}`); for (const k of l) assert.doesNotMatch(M[k].en, /\bright\b/i, `${i} ${zh}`); }
+  const lab = new Uint8Array(4 * 3 * 2); lab.fill(7, 12); const q = { n: [8, 6, 4], ln: [4, 3, 2] }; assert.equal(labSlice(lab, q, 2, 3).id[0], 7); assert.equal(labSlice(lab, q, 2, 1).id[0], 0); near(labNear(lab, q, 2, new Set([7]), 0), 2.5); assert.equal(labNear(lab, q, 2, new Set([9]), 0), null);
   const w = 60, h = 40, d = new Uint8ClampedArray(w * h * 4); for (let y = 10; y < 40; y++) for (let x = 5; x < 55; x++) d[(y * w + x) * 4] = x > 28 && x < 33 && y > 22 && y < 27 ? 0 : 90; // 內部黑洞不算體表
   const s = { w, h, d, px: .5, py: 1 }; near(outsideDist(s, 30, 19).d, 10); near(outsideDist(s, 10, 30).d, 3); assert.equal(outsideDist(s, 1, 1), null);
+  const e = new Uint8ClampedArray(w * h * 4); for (let y = 3; y < 40; y++) for (let x = 20; x < 60; x++) e[(y * w + x) * 4] = 90; near(outsideDist({ w, h, d: e, px: 1, py: 1 }, 40, 8).d, 6); near(outsideDist({ w, h, d: e, px: 1, py: 1, cut: [1, 1] }, 40, 8).d, 21.1, .2); // 裁斷側的黑條不算體表
 });

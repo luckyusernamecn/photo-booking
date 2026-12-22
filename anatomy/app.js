@@ -3,7 +3,7 @@ import { PLANES, makeMesh, sliceMesh, probe, nearby, bodyLoop, unpack } from './
 import { VIEWS, PHOTO_REGIONS as PR, snap, missing, toModelZ, findSkin, isTissue } from './photo.js';
 import { gunzip, volume, outline } from './labels.js';
 import { nerveOf, mentioned, DIRECT } from './nerves.js';
-import { mriVolume, reslice, hdVolume, outsideDist, simulate, smooth, EXAMPLES } from './compare.js';
+import { mriVolume, reslice, hdVolume, outsideDist, labSlice, labNear, simulate, smooth, EXAMPLES } from './compare.js';
 import { phantom } from './phantom.js';
 const { OrbitControls } = THREE;
 
@@ -41,9 +41,9 @@ async function fetchModel(tick) { // 下載過一次就留在瀏覽器裡（可�
   const R = r.body.getReader(), parts = []; let n = 0; for (;;) { const { done, value } = await R.read(); if (done) break; parts.push(value); n += value.length; tick(Math.min(1, n / man.size)); }
   const b = new Blob(parts); try { for (const k of await store.keys()) await store.delete(k); await store.put(url, new Response(b)); } catch {} return b.arrayBuffer();
 }
-text('credit', credit ? `3D 模型：${credit}。真人切片：U.S. National Library of Medicine, Visible Human Project（經裁切、翻轉、對位、重組、壓縮）。同體 MRI：同一具大體，同上來源。清晰 MRI：髖到足為 zenodo.org/records/17591604（CC BY 4.0），腰椎為 SPIDER 資料集 zenodo.org/records/10159290（CC BY 4.0）；經裁切、調整亮度、去背景、壓縮。真人超音波範例：DeepACSA training images（Paul Ritsche，CC BY 4.0，裁切並加上範圍線）。` : '');
+text('credit', credit ? `3D 模型：${credit}。真人切片：U.S. National Library of Medicine, Visible Human Project（經裁切、翻轉、對位、重組、壓縮）。同體 MRI：同一具大體，同上來源。清晰 MRI：髖到足為 zenodo.org/records/17591604（CC BY 4.0），腰椎為 SPIDER 資料集 zenodo.org/records/10159290（CC BY 4.0），其餘為 TotalSegmentator MRI 資料集 zenodo.org/records/14710732（CC BY-NC-SA 2.0，非商業）；經裁切、翻轉、調整亮度、去背景、壓縮。清晰 MRI 上的名稱：MuscleMap 模型（zenodo.org/records/21929873，MIT）自動辨識，加上資料集附的骨骼標註與手動標記，可能有誤。真人超音波範例：DeepACSA training images（Paul Ritsche，CC BY 4.0，裁切並加上範圍線）。` : '');
 const LAB = credit ? await E.lab.catch(() => null) : null;
-const MRI = credit ? await E.mri.catch(() => []) : [], HD = credit ? await E.hd.catch(() => []) : [];
+const MRI = credit ? await E.mri.catch(() => []) : [], { scans: HD = [], names: HN = {} } = credit ? await E.hd.catch(() => ({})) : {};
 const skin = meshes.find(m => m.system === 'skin');
 // 範圍由骨骼位置決定；lack = 模型在該區沒有、但施打時要注意的結構。
 const byEn = n => meshes.filter(m => new RegExp(n, 'i').test(m.en ?? ''));
@@ -276,35 +276,83 @@ async function loadMri() {
   catch { vols.delete(id); }
 }
 // ---- 清晰 MRI：另一位真人的高解析掃描；用骨骼標記概略對到目前的切面位置 ----
-let hd = null, hdPt = null, refit = true; const hdVols = new Map(), hdDef = () => HD.find(m => m.name === V.name && (!m.planes || m.planes.includes(S.plane)));
+let hd = null, hdPt = null, refit = true; const hdVols = new Map(), hdAll = () => HD.filter(m => m.name === V.name && (!m.planes || m.planes.includes(S.plane))), hdDef = () => { const a = hdAll(); return a.find(m => m.seq === S.seq) ?? a[0]; };
 const lerp = (T, x) => { let i = T.findIndex(q => q[0] >= x); i = i < 0 ? T.length - 1 : Math.max(1, i); const [a, p] = T[i - 1], [b, q] = T[i]; return p + (x - a) / (b - a) * (q - p); };
 const hdOff = (m, i) => { const R = PR[V.name]; if (i < 2) return R.p[i] - m.p[i]; const z = (R.z[0] + R.z[1]) / 2; return z - lerp(m.z, z); }; // 掃描座標 + 位移 = 畫面座標
+const unlerp = (T, y) => lerp(T.map(([a, b]) => [b, a]), y);
+const getHd = (m, now) => { // 影像＋名稱標籤；手機記憶體有限，只留最近兩份
+  if (!hdVols.has(m.file)) {
+    if (hdVols.size > 1) hdVols.delete(hdVols.keys().next().value); const get = f => fetch('data/hd/' + f).then(r => { if (!r.ok) throw r.status; return r.arrayBuffer(); }); text('tip', '載入清晰 MRI 中…');
+    hdVols.set(m.file, Promise.all([get(m.file).then(b => hdVolume(m, b, f => now() && text('tip', `載入清晰 MRI ${Math.round(f * 100)}%`))), m.lab ? get(m.lab).then(gunzip).then(b => new Uint8Array(b)).catch(() => null) : null]));
+  }
+  return hdVols.get(m.file);
+};
+const hdIds = m => S.sel?.hid ? new Set([S.sel.hid]) : new Set((m?.ids ?? []).filter(i => S.sel?.meshes.some(x => hdMesh(i).includes(meshes.indexOf(x))))), hdMesh = i => HN[i > 180 ? i - 180 : i]?.[i > 180 ? 3 : 2] ?? [];
+function hdInfo(i) { // 名稱標籤 → 說明；左右都拍到的部位（頸、腰）才標左右
+  if (!i) return { zh: '皮下脂肪、筋膜或未標示組織', meshes: [], codes: new Set() };
+  const e = HN[i > 180 ? i - 180 : i], q = hdMesh(i).map(k => infoOfMesh(meshes[k])), one = q.length === 1, both = hdDef()?.ids.some(k => k > 180) && i !== 24 && (i < 130 || i > 180);
+  return { zh: (both ? (i > 180 ? '左 ' : '右 ') : '') + e[0], en: one ? q[0].en : e[1], sys: q[0]?.sys ?? '', codes: new Set(q.flatMap(x => [...x.codes])), meshes: q.flatMap(x => x.meshes), hid: i };
+}
 async function loadHd() {
-  hd = null; const m = hdDef(); if (S.mod !== 'hd' || !m) return; const { n, u, v } = ax(), at = S.p[n], plane = S.plane, now = () => S.mod === 'hd' && hdDef() === m;
-  if (!hdVols.has(m.file)) { hdVols.clear(); hdVols.set(m.file, fetch('data/hd/' + m.file).then(r => { if (!r.ok) throw r.status; return r.arrayBuffer(); }).then(b => hdVolume(m, b, f => now() && text('tip', `載入清晰 MRI ${Math.round(f * 100)}%`)))); text('tip', '載入清晰 MRI 中…'); }
-  try { const vol = await hdVols.get(m.file); if (!now() || S.plane !== plane || S.p[n] !== at) return; const s = reslice({ ...m, o: [0, 0, 0] }, vol, n, n === 2 ? lerp(m.z, at) : at - hdOff(m, n)); if (!s) return;
-    const c = document.createElement('canvas'); c.width = s.w; c.height = s.h; c.getContext('2d').putImageData(new ImageData(s.d, s.w, s.h), 0, 0); hd = { ...s, c, a: s.a + hdOff(m, u), b: s.b + hdOff(m, v), px: m.s[u], py: m.s[v] }; if (refit) { refit = false; fitHd(); } }
-  catch { hdVols.delete(m.file); if (now()) text('tip', '清晰 MRI 載入失敗，請再點一次。'); }
+  hd = null; seqUi(); const m = hdDef(); if (S.mod !== 'hd' || !m) return; const { n, u, v } = ax(), at = S.p[n], plane = S.plane, now = () => S.mod === 'hd' && hdDef() === m;
+  try {
+    const [vol, lab] = await getHd(m, now); if (!now() || S.plane !== plane || S.p[n] !== at) return; const pos = n === 2 ? lerp(m.z, at) : at - hdOff(m, n); let f = pos / m.s[n];
+    if (S.seek && lab) { // 選了構造、但這張沒有切到：跳到最近一張有的
+      S.seek = false; const ids = hdIds(m); if (ids.size) { const q = labNear(lab, m, n, ids, f), r = $('pos'); if (q !== null && Math.abs(q - f) > .5) { const x = snap(S.plane, n === 2 ? unlerp(m.z, q * m.s[2]) : q * m.s[n] + hdOff(m, n)), y = Math.max(+r.min, Math.min(+r.max, x)); if (y !== at) { r.value = y; go(y); return; } } }
+    }
+    if (m.s[n] > 1.5) { f = Math.round(f); if (f === -1) f = 0; if (f === m.n[n]) f--; } // 厚切片不混合相鄰兩張，保持清楚
+    const s = reslice({ ...m, o: [0, 0, 0] }, vol, n, f * m.s[n]); if (!s) return;
+    const c = document.createElement('canvas'); c.width = s.w; c.height = s.h; c.getContext('2d').putImageData(new ImageData(s.d, s.w, s.h), 0, 0); hd = { ...s, c, a: s.a + hdOff(m, u), b: s.b + hdOff(m, v), px: m.s[u], py: m.s[v], cut: v === 2 ? [m.name !== '肩', m.name !== '足踝'] : [0, 0], lab: lab && labSlice(lab, m, n, f) }; if (refit) { refit = false; fitHd(); }
+  } catch { hdVols.delete(m.file); if (now()) text('tip', '清晰 MRI 載入失敗，請再點一次。'); }
+}
+function seqUi() { // T1／T2 切換與名稱開關；只有一種時也標明是哪一種
+  const on = S.photo && S.mod === 'hd', a = on ? hdAll() : [], q = $('seq'); q.hidden = !a.length; if (!a.length) return; const m = hdDef();
+  q.replaceChildren(...['T1', 'T2'].filter(t => a.some(x => x.seq === t)).map(t => { const b = el('button', { textContent: t, onclick: async () => { if (hdDef().seq === t) return; S.seq = t; hdPt = null; refit = true; await loadHd(); hint(); draw2(); } }); b.setAttribute('aria-pressed', t === m.seq); return b; }), (() => { const b = el('button', { textContent: '名稱', onclick: () => { S.names = !S.names; seqUi(); hint(); draw2(); } }); b.setAttribute('aria-pressed', !!S.names); return b; })());
 }
 function fitHd() { // 取景貼齊這張切面上的身體，不留大片黑邊
   const W = cv.clientWidth, H = cv.clientHeight; if (!hd) { refit = true; return; } if (!W) return; let a = hd.w, b = -1, c = hd.h, d = -1; for (let y = 0; y < hd.h; y += 2) for (let x = 0; x < hd.w; x += 2) if (hd.d[(y * hd.w + x) * 4] > 20) { if (x < a) a = x; if (x > b) b = x; if (y < c) c = y; if (y > d) d = y; } if (b < 0) return;
   Object.assign(pv, { x: hd.a + (a + b) / 2 * hd.px, y: hd.b + (c + d) / 2 * hd.py, k: Math.min(W / ((b - a) * hd.px), H / ((d - c) * hd.py)) * .97 });
 }
-function tapHd(w) { if (!hd || !w) return; const { u, v } = ax(), r = outsideDist(hd, (w[u] - hd.a) / hd.px, (w[v] - hd.b) / hd.py); hdPt = r && { p: [w[u], w[v]], s: [hd.a + r.x * hd.px, hd.b + r.y * hd.py], d: r.d }; if (hdPt) text('tip', ''); draw2(); }
+const labAt = (x, y) => { const l = hd?.lab; if (!l) return 0; const a = Math.floor((x - hd.a) / hd.W * l.w), b = Math.floor((y - hd.b) / hd.H * l.h); return a < 0 || b < 0 || a >= l.w || b >= l.h ? 0 : l.id[b * l.w + a]; };
+function tapHd(w, done = true) { // 點：名稱＋深度；拖：只更新數字，放開才同步 3D
+  if (!hd || !w) return; const { u, v } = ax(), x = w[u], y = w[v], m = hdDef(), r = m.skin === false ? (labAt(x, y) ? { d: 0 } : null) : outsideDist(hd, (x - hd.a) / hd.px, (y - hd.b) / hd.py); if (!r) { hdPt = null; if (done && S.sel) select(null); return draw2(); }
+  let id = labAt(x, y); if (!id && done) for (const d of NEAR) if (id = labAt(x + d[0] / pv.k, y + d[1] / pv.k)) break;
+  if (m.skin === false) { hdPt = { p: [x, y], id }; text('tip', '這份沒有拍到皮膚，不能量深度'); if (done) select(hdInfo(id), { hd: true }); return draw2(); }
+  const s = [hd.a + r.x * hd.px, hd.b + r.y * hd.py]; hdPt = { p: [x, y], s, d: r.d, id }; let a = r.d, b = r.d;
+  if (id && r.d > 0) { const at = t => labAt(s[0] + (x - s[0]) * t / r.d, s[1] + (y - s[1]) * t / r.d) === id, run = (dir, end) => { let e = r.d, gap = 0; for (let t = r.d; dir > 0 ? t < end : t > end; t += dir * .5) if (at(t)) { e = t; gap = 0; } else if ((gap += .5) > 3) break; return e; }; a = run(-1, 0); b = run(1, 200); hdPt.r = b - a > 1.5 ? [a, b] : null; } // 沿同一條線，這個構造從幾 mm 到幾 mm
+  text('tip', ''); if (done) { select(hdInfo(id), { hd: true }); if (S.sel) { S.sel.depth = hdPt.r ? `${a.toFixed(0)}–${b.toFixed(0)} mm` : `約 ${r.d.toFixed(0)} mm`; tag(); } } draw2();
+}
+const TINT = i => `hsl(${(i * 67) % 360} 75% 60%)`;
+function hdMask(ids, rgb) { // 標籤 → 平滑外框＋底色
+  const { id, w, h } = hd.lab, f = 2, W = w * f, H = h * f, big = new Uint8Array(W * H); for (let y = 0; y < H; y++) for (let x = 0; x < W; x++) big[y * W + x] = +ids.has(id[(y >> 1) * w + (x >> 1)]); if (!big.includes(1)) return null;
+  const m = smooth(big, W, H, 2), c = document.createElement('canvas'), q = c.getContext('2d'); c.width = W; c.height = H; const d = q.createImageData(W, H); m.forEach((x, i) => { if (x) d.data.set([...rgb, 255], i * 4); }); q.putImageData(d, 0, 0); return { segs: outline(m, W, H), c, W, H };
+}
+function drawMask(m, k, line, fill) {
+  const f = q => toS([hd.a + (q[0] + .5) / m.W * hd.W, hd.b + (q[1] + .5) / m.H * hd.H]), p = new Path2D(); for (const [a, b] of m.segs) { p.moveTo(...f(a)); p.lineTo(...f(b)); }
+  if (fill) { g.globalAlpha = fill; g.drawImage(m.c, ...toS([hd.a, hd.b]), hd.W * k, hd.H * k); g.globalAlpha = 1; } g.lineWidth = 1.8; g.strokeStyle = line; g.stroke(p);
+}
+function drawNames(k) { // 名稱總覽：每個構造一個顏色外框，名稱寫在最大那塊的中間，擠不下就不寫
+  const { id, w, h } = hd.lab; if (!hd.all) { const t = new Map(); for (let i = 0; i < id.length; i++) if (id[i]) { const e = t.get(id[i]) ?? { n: 0, x: 0, y: 0 }; e.n++; e.x += i % w; e.y += Math.floor(i / w); t.set(id[i], e); }
+    hd.all = [...t].filter(([, e]) => e.n > 12).map(([i, e]) => { const X = e.x / e.n, Y = e.y / e.n; let best = 1e9, at = 0; for (let j = 0; j < id.length; j++) if (id[j] === i) { const d = (j % w - X) ** 2 + (Math.floor(j / w) - Y) ** 2; if (d < best) { best = d; at = j; } } return { i, n: e.n, at: [(at % w + .5) / w, (Math.floor(at / w) + .5) / h], m: hdMask(new Set([i]), [0, 0, 0]) }; }).sort((a, b) => b.n - a.n); }
+  for (const e of hd.all) if (e.m) drawMask(e.m, k, TINT(e.i)); const used = []; g.font = '600 12px system-ui'; g.textAlign = 'center';
+  for (const e of hd.all) { const t = HN[e.i > 180 ? e.i - 180 : e.i][0].replace(/（.*?）/g, ''), [x, y] = toS([hd.a + e.at[0] * hd.W, hd.b + e.at[1] * hd.H]), l = g.measureText(t).width / 2 + 2, b = [x - l, y - 8, x + l, y + 8]; if (used.some(q => q[0] < b[2] && q[2] > b[0] && q[1] < b[3] && q[3] > b[1])) continue; used.push(b); g.lineWidth = 3.5; g.strokeStyle = '#000'; g.strokeText(t, x, y + 4); g.fillStyle = '#fff'; g.fillText(t, x, y + 4); }
+}
 function drawHd(W, H) {
   const k = pv.k, m = hdDef(); g.fillStyle = '#000'; g.fillRect(0, 0, W, H); g.textAlign = 'center'; g.font = '14px system-ui';
   if (!hd) { g.fillStyle = '#a3b0ba'; return void g.fillText(!m ? (HD.some(q => q.name === V.name) ? '這個方向沒有清晰 MRI，請換方向' : '這個部位還沒有清晰 MRI') : /載入/.test($('tip').textContent) ? '載入中…' : '超出這份掃描的範圍', W / 2, H / 2); }
   g.imageSmoothingEnabled = true; g.imageSmoothingQuality = 'high'; g.drawImage(hd.c, ...toS([hd.a, hd.b]), hd.W * k, hd.H * k);
-  if (hdPt) { const a = toS(hdPt.p), b = toS(hdPt.s); for (const [c, l] of [['#000', 4], ['#ffd24a', 2]]) { g.strokeStyle = c; g.lineWidth = l; g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke(); g.beginPath(); g.arc(...a, 6, 0, 7); g.stroke(); }
-    const t = `離體表 ${hdPt.d.toFixed(0)} mm`; g.font = '600 16px system-ui'; const x = Math.max(66, Math.min(W - 66, a[0])), y = a[1] + (a[1] > b[1] ? 30 : -18); g.strokeStyle = '#000'; g.lineWidth = 5; g.strokeText(t, x, y); g.fillStyle = '#ffd24a'; g.fillText(t, x, y); }
+  if (hd.lab) { if (S.names) drawNames(k); const ids = S.sel ? hdIds(m) : new Set(), key = [...ids].join(); if (hd.key !== key) { hd.key = key; hd.m = ids.size ? hdMask(ids, [255, 210, 74]) : null; } if (hd.m) drawMask(hd.m, k, '#ffd24a', .22); }
+  if (hdPt) { const a = toS(hdPt.p), b = toS(hdPt.s ?? hdPt.p); for (const [c, l] of [['#000', 4], ['#ffd24a', 2]]) { g.strokeStyle = c; g.lineWidth = l; g.beginPath(); g.moveTo(...a); g.lineTo(...b); g.stroke(); g.beginPath(); g.arc(...a, 6, 0, 7); g.stroke(); }
+    const T = hdPt.s ? [`離體表 ${hdPt.d.toFixed(0)} mm`] : []; if (hdPt.id) T.unshift(HN[hdPt.id > 180 ? hdPt.id - 180 : hdPt.id][0].replace(/（.*?）/g, '')); g.font = '600 16px system-ui'; const l = Math.max(...T.map(t => g.measureText(t).width)) / 2 + 6, x = Math.max(l, Math.min(W - l, a[0])), low = a[1] > b[1] ? a[1] + 30 + 20 * (T.length - 1) < H - 4 : a[1] < 24 + 20 * T.length; g.lineWidth = 5; g.strokeStyle = '#000'; g.fillStyle = '#ffd24a';
+    T.forEach((t, i) => { const y = low ? a[1] + 30 + 20 * i : a[1] - 18 - 20 * (T.length - 1 - i); g.strokeText(t, x, y); g.fillText(t, x, y); }); }
 }
 const MODS = [['photo', '照片'], ['hd', '清晰 MRI'], ['t1', '同體 T1'], ['t2', '同體 T2'], ['us', '超音波']];
 async function setMod(m) {
   S.mod = m; document.body.classList.toggle('hd', m === 'hd'); for (const b of $('mods').children) b.setAttribute('aria-pressed', b.dataset.m === m); if (!S.photo) return;
-  const was = view0; view0 = m === 'hd'; if (view0 !== was) { if (view0) { $('dock').hidden = true; refit = true; } else fitView(); } text('tip', ''); if (m === 'us' && !S.o) place(); await loadMri(); await loadHd(); hint(); draw2();
+  const was = view0; view0 = m === 'hd'; if (view0 !== was) { if (view0) { $('dock').hidden = true; refit = true; } else fitView(); } text('tip', ''); if (m === 'us' && !S.o) place(); await loadMri(); await loadHd(); if (S.sel) { S.sel.depth = S.sel.near = ''; showSel(); } hint(); draw2();
 }
 let view0 = false; // 目前是否為清晰 MRI 的取景
-function hint() { if (S.mod[0] === 't') text('tip', ''); if (S.mod === 'hd' && hd) { const m = hdDef(); text('tip', hdPt ? '' : `另一位真人${m.skin === false ? '' : '・點一下量深度'}`); } }
+function hint() { if (S.mod[0] === 't') text('tip', ''); if (S.mod === 'hd' && hd) { const m = hdDef(); text('tip', hdPt || S.names ? '' : `${m.seq === 'T1' ? 'T1：脂肪亮、水暗' : m.fs ? 'T2 類（壓脂）：水亮、脂肪暗' : 'T2 類：水最亮'}・點一下看名稱${m.note ? `。${m.note}` : ''}`); } }
 // ---- 超音波：左邊照片、右邊模擬，同一探頭位置、同一比例 ----
 const PW = 46; let us = null; // us：畫面配置，供點選換算
 function place() { // 還沒放探頭時，放在離目前位置最近的體表
@@ -432,13 +480,14 @@ const hitCut = (cuts, q) => cuts.filter(x => x.m !== skin && x.loops.filter(l =>
 const inSkin = (cuts, q) => !!cuts.find(x => x.m === skin)?.body.some(l => inside(l, q));
 // at = 在真人切片上點到的位置；at3 = 在模型上點到的位置；keep = 保留目前的探頭線
 let base = 0;
-function select(info, { at = null, at3 = null, keep = false } = {}) {
-  if (S.study) return pick(info); info?.meshes.forEach(proxOf);
+function select(info, { at = null, at3 = null, keep = false, hd: byHd = false } = {}) {
+  if (S.study) return pick(info); const inHd = S.photo && S.mod === 'hd'; info?.meshes.forEach(proxOf);
   const was = S.sel, same = was?.meshes.length && info && was.meshes.join() === info.meshes.join() && was.meshes[0] === info.meshes[0];
   S.sel = info && { ...info, at, at3, keep, note: '' }; S.open = false; if (S.park) S.fresh = true;
   if (cap.visible && [was, info].some(x => x?.meshes.some(m => m.up3))) caps = cutAll(capAt); // 神經根那一段也要在剖面上標出來
   if (!same) { if (info?.meshes.length) { if (!was?.meshes.length) base = S.peel; setPeel(Math.min(1, Math.max(...info.meshes.map(startOf)) + FADE)); frameSel(); } else if (was?.meshes.length) { setPeel(base); if (moved) face(); } } // 比它淺的自動變透明；取消選取就還原
-  if (S.photo && info?.codes.size && !at && L) { // 從模型點選：目前切片沒有就跳到最近一張有的
+  if (inHd) { if (!byHd) { hdPt = null; if (info?.meshes.length) { S.seek = true; loadHd().then(() => { hint(); draw2(); }); } } }
+  else if (S.photo && info?.codes.size && !at && L) { // 從模型點選：目前切片沒有就跳到最近一張有的
     const { n, u, v } = ax(), r = $('pos'), q = L.mask(n, u, v, S.p[n], info.codes).any ? S.p[n] : L.nearest(n, info.codes, S.p[n], +r.min, +r.max, +r.step);
     if (q === null) S.sel.note = '這一區的真人切片沒有標示這個構造。';
     else if (q !== S.p[n]) { S.sel.at3 = null; r.value = q; go(q); return; }
@@ -448,7 +497,7 @@ function select(info, { at = null, at3 = null, keep = false } = {}) {
 }
 // 目前切片上：標出範圍，並畫出離體表最短的路徑
 function showSel() {
-  mark = null; const s = S.sel; if (!s) return; s.depth = s.near = ''; if (!S.photo || !img) return tag();
+  mark = null; const s = S.sel; if (!s) return; if (S.photo && S.mod === 'hd') { const m = hdDef(); s.note = m && s.meshes.length && !hdIds(m).size ? '這份清晰 MRI 沒有標示這個構造。' : ''; return tag(); } s.depth = s.near = ''; if (!S.photo || !img) return tag();
   const { n, u, v } = ax(), r = L && (s.codes.size || s.at) ? L.shallow(n, u, v, S.p[n], s.codes, s.at && Math.abs(s.at[n] - S.p[n]) < 3 ? s.at : null) : null;
   if (r) {
     const m = s.one || !s.codes.size ? r.mask : L.mask(n, u, v, S.p[n], s.codes).m;
@@ -556,13 +605,13 @@ cv.onpointermove = e => {
   if (S.photo && S.mod === 'us') { // 左右拖曳 = 沿皮膚滑動探頭
     if (tapAt || !us || !res) return; const { u, v } = ax(), m = -(now[0] - old[0]) / us.k, o = along(res.surface, res.dir, 8); o[u] += us.side[0] * m; o[v] += us.side[1] * m; const was = [S.o, S.d]; S.o = o; if (S.sel) S.sel.keep = true; measure(); if (!res) { [S.o, S.d] = was; measure(); } return draw2();
   }
-  if (S.photo && S.mod === 'hd') { if (start && !tapAt) tapHd(world(e)); return; }
+  if (S.photo && S.mod === 'hd') { if (start && !tapAt) tapHd(world(e), false); return; }
   if (!start || (S.photo && !img)) return; const w = world(e), d = w.map((x, i) => x - start[i]), l = Math.hypot(...d); if (l < 3 || l * pv.k < 12) return;
   const back = S.photo && (readPixels(), inBody(start) && !inBody(w)); // 從體內往外拖：反過來當成由體表往內
   if (S.sel) S.sel.keep = true; S.o = back ? w : start; S.d = d.map(x => x / l * (back ? -1 : 1)); measure(); draw2(); draw3();
 };
 cv.onpointerup = cv.onpointercancel = e => {
-  const tapped = tapAt && start && e.type === 'pointerup' ? start : null; touch.delete(e.pointerId); grab = false; start = tapAt = null; if (tapped) return tap2(S.photo && S.mod === 'us' ? us?.at(...rel(e)) : tapped);
+  const tapped = tapAt && start && e.type === 'pointerup' ? start : null; if (start && !tapAt && S.photo && S.mod === 'hd' && hdPt) { const p = [0, 0, 0], { u, v } = ax(); [p[u], p[v]] = hdPt.p; tapHd(p); } touch.delete(e.pointerId); grab = false; start = tapAt = null; if (tapped) return tap2(S.photo && S.mod === 'us' ? us?.at(...rel(e)) : tapped);
   if (S.o && $('dock').hidden && S.mod !== 'us' && S.mod !== 'hd') { $('dock').hidden = false; measure(); draw2(); } };
 cv.oncontextmenu = e => e.preventDefault();
 let roll = 0;
@@ -583,7 +632,7 @@ function setPlane(p) {
   if (S.photo) {
     const R = PR[V.name], h = R.w / 2; step = VIEWS[p].step;
     [lo, hi] = n === 2 ? R.z : [R.p[n] - h, R.p[n] + h]; lo = snap(p, lo); hi = snap(p, hi); S.p[n] = Math.max(lo, Math.min(hi, snap(p, S.p[n])));
-    if (S.sel?.codes.size && L && !L.mask(n, u, v, S.p[n], S.sel.codes).any) S.p[n] = L.nearest(n, S.sel.codes, S.p[n], lo, hi, step) ?? S.p[n];
+    if (S.mod === 'hd') S.seek = !!S.sel?.meshes.length; else if (S.sel?.codes.size && L && !L.mask(n, u, v, S.p[n], S.sel.codes).any) S.p[n] = L.nearest(n, S.sel.codes, S.p[n], lo, hi, step) ?? S.p[n];
     fitView(); if (S.mod === 'hd') refit = true;
   } else {
     lo = Math.floor(V.min[n]); hi = Math.ceil(V.max[n]); S.p[n] = Math.round(Math.max(lo, Math.min(hi, S.p[n])));
@@ -593,7 +642,7 @@ function setPlane(p) {
   r.classList.toggle('up', !S.photo && p === 'axial'); // 模型的 z 往上遞增，滑桿上端固定為頭側
   const E = { axial: ['頭', '腳'], coronal: ['前', '後'], sagittal: ['右', '左'] }[p]; text('e0', E[0]); text('e1', E[1]);
   for (const b of $('planes').children) b.setAttribute('aria-pressed', b.dataset.p === p);
-  img?.close(); img = null; mri = null; text('tip', ''); showPos(); draw2(); loadSlice(); sync3(); face(); draw3();
+  img?.close(); img = null; mri = null; text('tip', ''); seqUi(); showPos(); draw2(); loadSlice(); sync3(); face(); draw3();
 }
 function setMode(photo) {
   S.photo = photo && !!PR[V.name]; $('mods').hidden = !S.photo;
