@@ -9,6 +9,7 @@
 - **載入**：先讀清單，照片就能用；3D 在背景下載與建立。模型由 `tools/pack.py` 壓縮（21.7 → 4.8 MB，誤差 0.03 mm），`core.js` 的 `unpack` 還原，`tools/unpack.py` 是 Python 版。未壓縮的 `body.bin` 在 git 歷史 `aec2a1a`，或由 `tools/build.py` 重建。
 - `vendor/three.min.js` 是用 esbuild 把 three.js 用到的類別與 OrbitControls 打包縮小（`--bundle --minify --format=esm`）；要用新的類別時，先把它加進匯出清單重新打包。
 - **逐層透明**：3D 右側滑桿由淺到深讓構造變透明。順序依 manifest 的 `d`（離模型皮膚的距離，`tools/layers.py` 產生），只排先後，不能當深度。選取構造時自動調到看得見，整條高亮，環線是切面位置。
+- **清晰 MRI**（`data/hd/`，`tools/hd/`）：另外兩位真人的高解析掃描。髖到足：zenodo 17591604（CC BY 4.0，T1，0.71×0.71×1 mm）；腰椎：SPIDER，zenodo 10159290（CC BY 4.0，T2 SPACE，0.47×0.47×0.9 mm）。切面位置用骨骼標記內插，只是概略對應；已去背景，點一下量到同一切面上最近體表的距離。髖、膝、小腿影像上的橫線是分段掃描的接縫。
 - **MRI 對照**（`data/mri/`）：同一具大體冷凍前的 T1、T2（冠狀掃描，1.875 mm、層距 4 mm），變形對位到切片。外形對得較準，內部構造可能差幾 mm 到 1 cm 左右；肘、腕手沒有完整掃到。
 - **超音波對照**（`compare.js`）：由照片與組織範圍算出的模擬圖，不是實際掃描。`data/us/` 是三張真人範例。
 - **神經支配**（`nerves.js`）：依常見教科書整理，各書的神經根範圍可能差一節。

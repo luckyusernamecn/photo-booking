@@ -107,3 +107,10 @@ test('神經從神經根連到起點；支配肌肉對應正確', () => {
   assert.equal(of('Right adductor magnus'), 'obturator nerve,sciatic nerve'); assert.equal(of('Right deltoid'), 'axillary nerve'); assert.equal(of('Right gluteus maximus'), 'inferior gluteal nerve'); assert.equal(of('Right serratus anterior'), 'long thoracic nerve');
   assert.ok(DIRECT['brachial plexus'].test(nerveOf('Right subscapularis').nerve) && !DIRECT['brachial plexus'].test(nerveOf('Right internal oblique').nerve));
 });
+import { outsideDist } from './compare.js';
+test('清晰 MRI：檔案齊全、對應單調、體表距離正確', () => {
+  const H = JSON.parse(readFileSync(new URL('data/hd/hd.json', import.meta.url))); assert.ok(H.length >= 5);
+  for (const m of H) { const b = readFileSync(new URL('data/hd/' + m.file, import.meta.url)); assert.equal(b.readUInt32LE(0), m.n[1]); let t = 4 + 4 * m.n[1]; for (let i = 0; i < m.n[1]; i++) t += b.readUInt32LE(4 + 4 * i); assert.equal(t, b.length); assert.ok(m.z.every((q, i) => !i || (q[0] > m.z[i - 1][0] && q[1] > m.z[i - 1][1])), m.name); const c = PHOTO_REGIONS[m.name].p; if (m.z.length > 1) assert.ok(m.p.every((x, i) => x > 0 && x < m.n[i] * m.s[i]), m.name); assert.ok(c); }
+  const w = 60, h = 40, d = new Uint8ClampedArray(w * h * 4); for (let y = 10; y < 40; y++) for (let x = 5; x < 55; x++) d[(y * w + x) * 4] = x > 28 && x < 33 && y > 22 && y < 27 ? 0 : 90; // 內部黑洞不算體表
+  const s = { w, h, d, px: .5, py: 1 }; near(outsideDist(s, 30, 19).d, 10); near(outsideDist(s, 10, 30).d, 3); assert.equal(outsideDist(s, 1, 1), null);
+});

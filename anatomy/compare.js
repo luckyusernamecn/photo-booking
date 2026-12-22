@@ -54,3 +54,17 @@ export function simulate({ rgb, code, isBone, width, depth, step = .25 }) {
 }
 // 真人超音波範例（不同人；DeepACSA 資料集，CC BY 4.0）
 export const EXAMPLES = [[/rectus femoris/i, 'rf', '股直肌，大腿橫切'], [/medial head of .*gastrocnemius/i, 'gm', '腓腸肌內側頭，小腿橫切'], [/lateral head of .*gastrocnemius/i, 'gl', '腓腸肌外側頭，小腿橫切']];
+
+// 清晰 MRI：每張冠狀切面一個 WebP 打成一包 → 體積（與 reslice 相同的排列）
+export async function hdVolume({ n: [X, Y, Z] }, buf, tick) {
+  const h = new DataView(buf), V = new Uint8Array(X * Y * Z), g = new OffscreenCanvas(X, Z).getContext('2d', { willReadFrequently: true }); let at = 4 + 4 * Y;
+  for (let y = 0; y < Y; y++) { const l = h.getUint32(4 + 4 * y, true), b = await createImageBitmap(new Blob([new Uint8Array(buf, at, l)], { type: 'image/webp' })); at += l; g.drawImage(b, 0, 0); b.close(); const d = g.getImageData(0, 0, X, Z).data; for (let i = 0, k = y * X * Z; i < X * Z; i++) V[k + i] = d[i * 4]; if (y % 16 === 0) tick?.(y / Y); }
+  return V;
+}
+// 切面上一點到最近體表的距離。體外 = 從畫面邊緣連進來的黑色背景（建檔時已去背景，身體內不低於 24）
+export function outsideDist(s, x, y) {
+  const { w, h, d, px, py } = s, i0 = Math.round(y) * w + Math.round(x); if (x < 0 || y < 0 || x > w - 1 || y > h - 1) return null;
+  if (!s.out) { const o = s.out = new Uint8Array(w * h), q = []; const add = i => { if (!o[i] && d[i * 4] < 13) { o[i] = 1; q.push(i); } }; for (let a = 0; a < w; a++) { add(a); add((h - 1) * w + a); } for (let b = 0; b < h; b++) { add(b * w); add(b * w + w - 1); }
+    while (q.length) { const i = q.pop(), a = i % w; if (a) add(i - 1); if (a < w - 1) add(i + 1); if (i >= w) add(i - w); if (i < w * (h - 1)) add(i + w); } }
+  if (s.out[i0]) return null; let best = null; for (let i = 0; i < w * h; i++) if (s.out[i]) { const a = i % w, b = (i - a) / w, t = Math.hypot((a - x) * px, (b - y) * py); if (!best || t < best.d) best = { d: t, x: a, y: b }; } return best;
+}
