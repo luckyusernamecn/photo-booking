@@ -1,4 +1,4 @@
-import { existsSync } from 'node:fs';
+import { existsSync, readFileSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sliceMesh, probe, nearby, makeMesh, bodyLoop } from './core.js';
@@ -81,4 +81,9 @@ test('超音波模擬：骨表面最亮、後方是陰影', () => {
   const r = simulate({ rgb: (x, t) => t < 2 ? [0, 0, 80] : t < 8 ? [220, 190, 120] : [120, 40, 30], code: (x, t) => t > 25 ? 7 : t > 8 ? 5 : t > 2 ? 2000 : 0, isBone: k => k === 7, width: 20, depth: 50 });
   const row = t => { let s = 0; for (let x = 0; x < r.w; x++) s += r.px[(Math.round(t / r.step) * r.w + x) * 4]; return s / r.w; };
   assert.ok(row(25.6) > 1.5 * row(18), `${row(25.6)} ${row(18)}`); assert.ok(row(40) < .5 * row(18), `${row(40)} ${row(18)}`);
+});
+test('每個構造都有由淺到深的排序值，皮膚最淺', () => {
+  const s = JSON.parse(readFileSync(new URL('data/manifest.json', import.meta.url))).structures, d = n => s.find(x => x.en === n).d;
+  assert.ok(s.every(x => Number.isFinite(x.d))); assert.equal(d(s.find(x => x.system === 'skin').en), 0);
+  assert.ok(d('Right gluteus maximus') < d('Right piriformis')); assert.ok(d('Lateral head of right gastrocnemius') < d('Right soleus'));
 });

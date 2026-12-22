@@ -6,15 +6,15 @@
 :root{color-scheme:dark;--bg:#14181c;--pane:#1c2227;--line:#36414a;--tx:#e8ecef;--mut:#a3b0ba;--ac:#ffd24a}
 *{box-sizing:border-box;min-width:0}body{margin:0;background:var(--bg);color:var(--tx);font:15px/1.5 system-ui,"Noto Sans TC",sans-serif;overflow:hidden}
 main{display:grid;grid-template-columns:2fr 3fr;height:100vh;height:100dvh;gap:1px;background:var(--line)}
-#v3,#v2{position:relative;background:var(--pane);min-height:0}#v3 canvas,#cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
+#up{display:grid;grid-template-columns:minmax(0,1fr) 52px;background:var(--pane);min-height:0}#v3,#v2{position:relative;background:var(--pane);min-height:0}#v3 canvas,#cv{position:absolute;inset:0;width:100%;height:100%;touch-action:none}
 html,body{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}#panel,.chips{overscroll-behavior:contain}
 #v2{display:grid;grid-template:auto auto minmax(0,1fr) auto/minmax(0,1fr) 52px}
 #view{position:relative;background:#000}#cv{cursor:crosshair}
 #planes{grid-column:1/-1;display:flex;border-bottom:1px solid var(--line)}#planes button{flex:1;border:0;border-radius:0;height:44px}
 #mods{grid-column:1/-1;display:flex;border-bottom:1px solid var(--line)}#mods button{flex:1;border:0;border-radius:0;min-height:40px;padding:0 4px;font-size:14px;color:var(--mut)}#mods button[aria-pressed=true]{background:none;color:var(--ac);box-shadow:inset 0 -2px var(--ac)}
-#rail{display:flex;flex-direction:column;align-items:center;padding:8px 0;gap:4px;font-size:14px;color:var(--mut)}
-#pos{flex:1;width:44px;min-height:0;margin:0;writing-mode:vertical-lr;direction:ltr;accent-color:var(--ac);touch-action:none}#pos.up{direction:rtl}
-#posv{font-variant-numeric:tabular-nums;font-size:13px}
+.rail{display:flex;flex-direction:column;align-items:center;padding:8px 0;gap:4px;font-size:14px;color:var(--mut)}
+.rail input{flex:1;width:44px;min-height:0;margin:0;writing-mode:vertical-lr;direction:ltr;accent-color:var(--ac);touch-action:none}#pos.up{direction:rtl}
+.rail output{font-variant-numeric:tabular-nums;font-size:13px}
 #tip{position:absolute;left:10px;bottom:8px;max-width:60%;pointer-events:none;text-shadow:0 0 4px #000,0 0 4px #000}
 #dock{grid-column:1/-1;position:relative;padding:8px 12px;border-top:1px solid var(--line)}
 #dock canvas{display:block;cursor:pointer}#focus{display:block;width:100%;margin:4px 0;height:24px;accent-color:var(--ac)}
@@ -24,7 +24,7 @@ html,body{position:fixed;inset:0;overflow:hidden;overscroll-behavior:none}#panel
 summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:none}
 #menu>summary{display:inline-flex;gap:8px;align-items:center;height:44px;padding:0 14px;background:var(--bg);border:1px solid var(--line);border-radius:4px;font-size:16px}
 #panel{margin-top:6px;padding:12px;background:var(--bg);border:1px solid var(--line);border-radius:4px;max-height:calc(100dvh - 80px);overflow:auto;display:grid;gap:10px}
-#regions{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}.two{display:grid;grid-template-columns:1fr 1fr;gap:6px}
+#regions{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
 #panel details>summary{height:32px;display:flex;align-items:center;color:var(--mut)}#panel details>summary::before{content:"▸";width:18px}#panel details[open]>summary::before{content:"▾"}
 #sys{display:grid;grid-template-columns:1fr 1fr}label{display:flex;gap:8px;align-items:center;min-height:36px}
 button{background:none;color:var(--tx);border:1px solid var(--line);min-height:40px;padding:0 12px;border-radius:4px;font:inherit;cursor:pointer}
@@ -40,10 +40,9 @@ p{margin:4px 0;color:var(--mut);font-size:13px}[hidden]{display:none!important}
 </style>
 <script type="importmap">{"imports":{"three":"./vendor/three.module.js"}}</script></head><body>
 <main>
-<section id="v3" aria-label="3D 模型">
+<section id="up" aria-label="3D 模型"><div id="v3">
 <details id="menu"><summary>☰ <span id="now">選單</span></summary><div id="panel">
 <div id="regions"></div>
-<div class="two"><button id="mp">真人切片</button><button id="mm">模型切面</button></div>
 <details><summary>3D 顯示</summary><div id="sys"></div></details>
 <label><input type="checkbox" id="clip" checked>沿切面剖開（實心剖面）</label>
 <details><summary>說明</summary>
@@ -53,15 +52,17 @@ p{margin:4px 0;color:var(--mut);font-size:13px}[hidden]{display:none!important}
 <p>在切片上從體表往治療方向拖曳，可以自己選方向量深度。滾輪換切片，Ctrl＋滾輪或雙指縮放，右鍵拖曳平移。</p>
 <p>真人切片：一位男性大體，仰躺冷凍，背部與臀部受壓變扁。冠狀面與矢狀面由每 1 mm 的水平切片重組。3D 模型是另一個人，兩邊的切面位置是用骨骼對出來的，不會完全相同。</p>
 <p>切片上的組織範圍是人工標記位置後由電腦沿筋膜描出來的推估，邊界可能差幾 mm。前臂只分屈肌群與伸肌群；手部與頸部左側的肌肉沒有細分。神經支配依常見教科書，各書的神經根範圍可能差一節。</p>
-<p>模型切面：方便認結構，但皮膚位置不準，也缺少周邊神經、脊髓與肺，不能拿來選探頭。</p>
+<p>3D 右側的滑桿：往下拉，由淺到深逐層變透明，先是皮膚，再來是淺層、深層的構造。點選構造時會自動拉到看得見它的位置，並顯示整條的走向；環線是目前切面切到的地方。</p>
+<p>3D 模型方便認結構，但皮膚位置不準，也缺少周邊神經、脊髓與肺，不能拿來選探頭。</p>
 <p id="credit"></p></details>
 </div></details>
-<svg id="lead" hidden aria-hidden="true"><line stroke="#000" stroke-width="4"/><line stroke="#ffd24a" stroke-width="1.8"/></svg><div id="dot" hidden></div><div id="tag" role="button" tabindex="0" aria-live="polite" hidden><button id="untag" aria-label="關閉標籤">✕</button><div id="info"></div></div></section>
+<svg id="lead" hidden aria-hidden="true"><line stroke="#000" stroke-width="4"/><line stroke="#ffd24a" stroke-width="1.8"/></svg><div id="dot" hidden></div><div id="tag" role="button" tabindex="0" aria-live="polite" hidden><button id="untag" aria-label="關閉標籤">✕</button><div id="info"></div></div></div>
+<div class="rail"><span>淺層</span><input type="range" id="peel" min="0" max="100" value="0" aria-label="由淺到深變透明"><span>深層</span><output id="peelv">0%</output></div></section>
 <section id="v2" aria-label="切面">
 <div id="planes"></div>
 <div id="mods" role="group" aria-label="影像種類"></div>
 <div id="view"><canvas id="cv"></canvas><div id="tip"></div></div>
-<div id="rail"><span id="e0"></span><input type="range" id="pos" aria-label="切片位置"><span id="e1"></span><output id="posv"></output></div>
+<div class="rail"><span id="e0"></span><input type="range" id="pos" aria-label="切片位置"><span id="e1"></span><output id="posv"></output></div>
 <div id="dock" hidden><div id="dhead"><output id="fv">30 mm</output><span>僅供學習，治療前以超音波量病人本人</span><button id="close" aria-label="關閉量測">✕</button></div>
 <div id="layers"></div><input type="range" id="focus" min="0" max="100" value="30" aria-label="焦點深度"><div id="near"></div></div>
 </section></main>
