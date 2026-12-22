@@ -1,3 +1,4 @@
+import { existsSync } from 'node:fs';
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sliceMesh, probe, nearby, makeMesh } from './core.js';
@@ -33,10 +34,16 @@ test('皮膚為殼層時，仍以外表面為深度 0', () => {
   const skin = makeMesh({ id: 's', shell: true }, new Float32Array([...o.pos, ...i.pos]), new Uint32Array([...o.idx, ...[...i.idx].map(x => x + o.pos.length / 3)]));
   for (const y of [90, 69, 60]) near(probe([skin, M[1]], skin, [0, y, 5], [0, -1, 0]).surface[1], 70);
 });
-import { findSkin, toModelZ } from './photo.js';
+import { findSkin, toModelZ, VIEWS, PHOTO_REGIONS, snap } from './photo.js';
 const BLUE = [10, 40, 90], FAT = [230, 210, 160], MEAT = [100, 40, 35];
 const ray = t => t < 12 ? BLUE : t < 30 ? FAT : t < 60 ? MEAT : FAT; // 體表 12、脂肪厚 18
 test('切片：體外或體內起點都找到同一體表', () => {
   near(findSkin(ray), 12, 0.3); near(findSkin(t => ray(t + 20)), -8, 0.3); assert.equal(findSkin(() => BLUE), null);
 });
 test('切片編號對應高度在標記點吻合', () => { near(toModelZ(1881, '髖'), 812); near(toModelZ(1611, '肘'), 1035); assert.ok(toModelZ(2800, '足踝') < -8); });
+test('每個部位的三個方向都有對應的切片檔', () => {
+  for (const r of Object.values(PHOTO_REGIONS)) for (const [name, a] of Object.entries(VIEWS)) {
+    const i = (snap(name, r.p[a.n]) - a.first) / a.step;
+    assert.ok(Number.isInteger(i) && i >= 0 && i < a.count); assert.ok(existsSync(new URL(`data/vh/${a.key}_${Math.floor(i / a.per)}.webp`, import.meta.url)));
+  }
+});
