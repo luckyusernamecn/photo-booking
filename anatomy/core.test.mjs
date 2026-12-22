@@ -87,3 +87,8 @@ test('每個構造都有由淺到深的排序值，皮膚最淺', () => {
   assert.ok(s.every(x => Number.isFinite(x.d))); assert.equal(d(s.find(x => x.system === 'skin').en), 0);
   assert.ok(d('Right gluteus maximus') < d('Right piriformis')); assert.ok(d('Lateral head of right gastrocnemius') < d('Right soleus'));
 });
+test('神經資料：左右成對、座標在人體範圍內、有走向說明', () => {
+  const N = JSON.parse(readFileSync(new URL('data/nerves.json', import.meta.url))), side = k => N.filter(n => n.en.startsWith(k + ' ')).map(n => n.en.slice(k.length + 1)).sort();
+  assert.deepEqual(side('Right'), side('Left')); assert.equal(side('Right').length, 29);
+  for (const n of N) { assert.ok(n.course && n.r > 0 && Number.isFinite(n.d), n.en); for (const l of n.lines) { assert.ok(l.length >= 12 && l.length % 3 === 0, n.en); l.forEach((x, i) => assert.ok(Number.isFinite(x) && x > [-335, -250, -80][i % 3] && x < [370, 46, 1642][i % 3], `${n.en} ${x}`)); if (n.en.startsWith('Right ')) assert.ok(l.every((x, i) => i % 3 || x < 5), n.en); } }
+});

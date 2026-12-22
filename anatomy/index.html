@@ -26,14 +26,14 @@ summary{cursor:pointer;list-style:none}summary::-webkit-details-marker{display:n
 #panel{margin-top:6px;padding:12px;background:var(--bg);border:1px solid var(--line);border-radius:4px;max-height:calc(100dvh - 80px);overflow:auto;display:grid;gap:10px}
 #regions{display:grid;grid-template-columns:repeat(3,1fr);gap:6px}
 #panel details>summary{height:32px;display:flex;align-items:center;color:var(--mut)}#panel details>summary::before{content:"▸";width:18px}#panel details[open]>summary::before{content:"▾"}
-#sys{display:grid;grid-template-columns:1fr 1fr}label{display:flex;gap:8px;align-items:center;min-height:36px}
+#nvs{display:flex;flex-wrap:wrap;gap:6px}#nvs button{font-size:14px;min-height:38px;padding:0 10px}#sys{display:grid;grid-template-columns:1fr 1fr}label{display:flex;gap:8px;align-items:center;min-height:36px}
 button{background:none;color:var(--tx);border:1px solid var(--line);min-height:40px;padding:0 12px;border-radius:4px;font:inherit;cursor:pointer}
 button[aria-pressed=true]{background:var(--tx);color:var(--bg)}:focus-visible{outline:2px solid var(--ac);outline-offset:-2px}
 .sw{display:inline-block;width:12px;height:12px;border-radius:2px;margin-right:6px;flex:none}label .sw{margin:0}
 #tag{position:absolute;left:0;top:0;z-index:4;width:max-content;max-width:min(290px,72vw);padding:8px 40px 8px 12px;background:#14181cee;border:1px solid var(--ac);border-radius:4px;font-size:13px;line-height:1.45}
 #tag b{display:block;font-size:16px}#tag i{display:block;color:var(--mut);margin-bottom:2px}#tag div>span{color:var(--mut);margin-right:8px}#untag{position:absolute;right:0;top:0;border:0;padding:0;width:40px;min-height:40px}
 #tag{cursor:pointer}#tag.open{max-height:calc(100% - 12px);overflow:auto}#tag button:not(#untag){margin-top:6px;min-height:36px}#lead{position:absolute;inset:0;width:100%;height:100%;pointer-events:none;z-index:3}
-dialog{background:var(--bg);color:var(--tx);border:1px solid var(--line);border-radius:4px;padding:12px;max-width:min(720px,94vw)}dialog::backdrop{background:#000b}dialog img{display:block;max-width:100%;max-height:70dvh;margin:auto}
+#tag .go{border:0;min-height:0;padding:0;margin:0;color:var(--ac);text-align:left}dialog{background:var(--bg);color:var(--tx);border:1px solid var(--line);border-radius:4px;padding:12px;max-width:min(720px,94vw)}dialog::backdrop{background:#000b}dialog img{display:block;max-width:100%;max-height:70dvh;margin:auto}
 #dot{position:absolute;left:-6px;top:-6px;width:12px;height:12px;border:2px solid #000;border-radius:50%;background:var(--ac);pointer-events:none;z-index:3}#v3{overflow:hidden}
 p{margin:4px 0;color:var(--mut);font-size:13px}[hidden]{display:none!important}
 @media(max-width:760px){main{grid-template:48dvh minmax(0,1fr)/minmax(0,1fr)}main:has(#dock:not([hidden])){grid-template-rows:34dvh minmax(0,1fr)}#tag{max-width:210px;font-size:12px;padding:6px 30px 6px 8px}#tag b{font-size:14px;line-height:1.3}#untag{width:32px}}
@@ -43,6 +43,7 @@ p{margin:4px 0;color:var(--mut);font-size:13px}[hidden]{display:none!important}
 <section id="up" aria-label="3D 模型"><div id="v3">
 <details id="menu"><summary>☰ <span id="now">選單</span></summary><div id="panel">
 <div id="regions"></div>
+<details id="nvd"><summary>神經</summary><div id="nvs"></div></details>
 <details><summary>3D 顯示</summary><div id="sys"></div></details>
 <label><input type="checkbox" id="clip" checked>沿切面剖開（實心剖面）</label>
 <details><summary>說明</summary>
@@ -53,7 +54,8 @@ p{margin:4px 0;color:var(--mut);font-size:13px}[hidden]{display:none!important}
 <p>真人切片：一位男性大體，仰躺冷凍，背部與臀部受壓變扁。冠狀面與矢狀面由每 1 mm 的水平切片重組。3D 模型是另一個人，兩邊的切面位置是用骨骼對出來的，不會完全相同。</p>
 <p>切片上的組織範圍是人工標記位置後由電腦沿筋膜描出來的推估，邊界可能差幾 mm。前臂只分屈肌群與伸肌群；手部與頸部左側的肌肉沒有細分。神經支配依常見教科書，各書的神經根範圍可能差一節。</p>
 <p>3D 右側的滑桿：往下拉，由淺到深逐層變透明，先是皮膚，再來是淺層、深層的構造。點選構造時會自動拉到看得見它的位置，並顯示整條的走向；環線是目前切面切到的地方。</p>
-<p>3D 模型方便認結構，但皮膚位置不準，也缺少周邊神經、脊髓與肺，不能拿來選探頭。</p>
+<p>3D 模型方便認結構，但皮膚位置不準，也沒有肺，不能拿來選探頭。</p>
+<p>神經是依教科書走向，用伴行血管、骨頭標記和肌肉間隙畫在模型上的示意，粗細有放大，不是掃描資料。每個人的走向會有差異，不能用來判斷施打時能不能避開神經。</p>
 <p id="credit"></p></details>
 </div></details>
 <svg id="lead" hidden aria-hidden="true"><line stroke="#000" stroke-width="4"/><line stroke="#ffd24a" stroke-width="1.8"/></svg><div id="dot" hidden></div><div id="tag" role="button" tabindex="0" aria-live="polite" hidden><button id="untag" aria-label="關閉標籤">✕</button><div id="info"></div></div></div>
