@@ -91,8 +91,10 @@ export function lineHits(m, o, d) {
 // odd=true 表示該網格不封閉，深度不可靠，不列入 layers。
 export function probe(meshes, skin, o, dir, maxDepth = 150) {
   const d = unit(dir), sk = lineHits(skin, o, d);
-  if (!sk.length) return null;
-  const t0 = sk.reduce((a, b) => Math.abs(b) < Math.abs(a) ? b : a);
+  // 皮膚若是有厚度的殼（shell），每穿過一次身體有 4 個交點：外、內、內、外。
+  const per = skin.shell ? 4 : 2, k = sk.filter(t => t <= 0).length;
+  const t0 = sk[sk.length % per ? sk.findLastIndex((t, i) => i % 2 === 0 && t <= 6) : k - k % per];
+  if (t0 === undefined) return null;
   const surface = o.map((x, i) => x + d[i] * t0), layers = [], unreliable = [];
   for (const m of meshes) {
     if (m === skin) continue;
