@@ -92,3 +92,18 @@ test('神經資料：左右成對、座標在人體範圍內、有走向說明',
   assert.deepEqual(side('Right'), side('Left')); assert.equal(side('Right').length, 29);
   for (const n of N) { assert.ok(n.course && n.r > 0 && Number.isFinite(n.d), n.en); for (const l of n.lines) { assert.ok(l.length >= 12 && l.length % 3 === 0, n.en); l.forEach((x, i) => assert.ok(Number.isFinite(x) && x > [-335, -250, -80][i % 3] && x < [370, 46, 1642][i % 3], `${n.en} ${x}`)); if (n.en.startsWith('Right ')) assert.ok(l.every((x, i) => i % 3 || x < 5), n.en); } }
 });
+import { gunzipSync } from 'node:zlib';
+import { unpack } from './core.js';
+import { mentioned, DIRECT } from './nerves.js';
+test('壓縮模型：檔案、大小與範圍吻合', () => {
+  const man = JSON.parse(readFileSync(new URL('data/manifest.json', import.meta.url))), z = readFileSync(new URL('data/' + man.bin, import.meta.url)); assert.equal(z.length, man.size);
+  unpack(gunzipSync(z), man).forEach(({ pos, idx }, i) => { const s = man.structures[i], m = makeMesh({}, pos, idx); for (let k = 0; k < 3; k++) { near(m.min[k], s.min[k], .06); near(m.max[k], s.max[k], .06); } assert.ok(idx.every(j => j < s.vCount), s.en); });
+});
+test('神經從神經根連到起點；支配肌肉對應正確', () => {
+  const N = JSON.parse(readFileSync(new URL('data/nerves.json', import.meta.url))), R = N.filter(n => n.en.startsWith('Right ')), key = n => n.en.slice(6);
+  for (const n of N) if (n.up) { assert.ok(n.prox.length, n.en); const s = n.lines[0].slice(0, 3); assert.ok(Math.min(...n.prox.map(l => Math.hypot(...l.slice(-3).map((x, i) => x - s[i])))) < 1, n.en); assert.ok(N.some(m => m.en.endsWith(' ' + n.up))); }
+  const names = R.flatMap(n => n.zh.slice(2).split('／').map(z => [z, key(n)])), of = en => [...mentioned(nerveOf(en).nerve, names)].sort().join();
+  assert.equal(of('Right supinator'), 'deep branch of radial nerve'); assert.equal(of('Lateral head of right triceps brachii'), 'radial nerve'); assert.equal(of('Right pronator teres'), 'median nerve');
+  assert.equal(of('Right adductor magnus'), 'obturator nerve,sciatic nerve'); assert.equal(of('Right deltoid'), 'axillary nerve'); assert.equal(of('Right gluteus maximus'), 'inferior gluteal nerve'); assert.equal(of('Right serratus anterior'), 'long thoracic nerve');
+  assert.ok(DIRECT['brachial plexus'].test(nerveOf('Right subscapularis').nerve) && !DIRECT['brachial plexus'].test(nerveOf('Right internal oblique').nerve));
+});

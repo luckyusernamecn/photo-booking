@@ -1,11 +1,11 @@
-import * as THREE from 'three';
-import { OrbitControls } from './vendor/OrbitControls.js';
-import { PLANES, makeMesh, sliceMesh, probe, nearby, bodyLoop } from './core.js';
+import * as THREE from './vendor/three.min.js';
+import { PLANES, makeMesh, sliceMesh, probe, nearby, bodyLoop, unpack } from './core.js';
 import { VIEWS, PHOTO_REGIONS as PR, snap, missing, toModelZ, findSkin, isTissue } from './photo.js';
 import { gunzip, volume, outline } from './labels.js';
-import { nerveOf } from './nerves.js';
+import { nerveOf, mentioned, DIRECT } from './nerves.js';
 import { mriVolume, simulate, smooth, EXAMPLES } from './compare.js';
 import { phantom } from './phantom.js';
+const { OrbitControls } = THREE;
 
 const SYS = { // 由大到小的繪製順序；warn = 需要避開的結構
   skin: ['皮膚', '#d9b59a'], muscle: ['肌肉', '#a63e34'], organ: ['臟器', '#a8748a', 1], 
@@ -18,28 +18,32 @@ const el = (tag, props = {}, ...kids) => { const e = Object.assign(document.crea
 const text = (id, t) => { $(id).textContent = t; };
 
 // 神經：路徑點 → 管狀模型
-function tubes(s) {
+function tubes(lines, r) {
   const pos = [], idx = [];
-  for (const l of s.lines) {
-    const P = Array.from({ length: l.length / 3 }, (_, i) => new THREE.Vector3(l[i * 3], l[i * 3 + 1], l[i * 3 + 2])), g = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(P), P.length * 2, s.r, 8), k = pos.length / 3;
+  for (const l of lines) {
+    const P = Array.from({ length: l.length / 3 }, (_, i) => new THREE.Vector3(l[i * 3], l[i * 3 + 1], l[i * 3 + 2])), g = new THREE.TubeGeometry(new THREE.CatmullRomCurve3(P), P.length * 2, r, 8), k = pos.length / 3;
     for (const x of g.attributes.position.array) pos.push(x); for (const i of g.index.array) idx.push((i % 9 === 8 ? i - 8 : i) + k); // 接縫合併，切面才會是封閉的輪廓
   }
-  const l = s.lines[0], m = Math.floor(l.length / 6) * 3;
-  return makeMesh({ en: s.en, zh: s.zh, name: s.zh, system: 'nerve', d: s.d, root: s.root, course: s.course, mid: l.slice(m, m + 3), pts3: () => s.lines.flatMap(l => Array.from({ length: l.length / 3 }, (_, i) => l.slice(i * 3, i * 3 + 3))) }, new Float32Array(pos), new Uint32Array(idx));
+  return { pos: new Float32Array(pos), idx: new Uint32Array(idx) };
 }
-async function load() {
-  const r = await fetch('data/manifest.json').catch(() => null);
-  if (!r?.ok) return { meshes: phantom() };
-  text('tip', '載入人體模型中（約 22 MB）…');
-  const man = await r.json(), buf = await (await fetch('data/' + man.bin)).arrayBuffer();
-  const nv = await fetch('data/nerves.json').then(r => r.json()).catch(() => []);
-  return { credit: man.credit, meshes: man.structures.map(s => makeMesh({ ...s, name: s.zh ?? s.en },
-    new Float32Array(buf, s.vOffset, s.vCount * 3), new Uint32Array(buf, s.iOffset, s.iCount))).concat(nv.map(tubes)) };
+function nerveMeta(s) {
+  const l = s.lines[0], m = Math.floor(l.length / 6) * 3, r = s.r + .1, all = s.lines.flat(), end = f => [0, 1, 2].map(k => f(...all.filter((_, i) => i % 3 === k)));
+  return { ...s, name: s.zh, system: 'nerve', mid: l.slice(m, m + 3), min: end(Math.min).map(x => x - r), max: end(Math.max).map(x => x + r) };
 }
-const { meshes, credit } = await load();
+// 先只讀清單（名稱與範圍），照片馬上能用；3D 幾何在背景載入，好了再顯示
+const E = window.early, man = await E.man.catch(() => null), credit = man?.credit;
+const meshes = man ? man.structures.map(s => ({ ...s, name: s.zh ?? s.en })).concat((await E.nv.catch(() => [])).map(nerveMeta)) : phantom();
+let ready = !man;
+async function fetchModel(tick) { // 下載過一次就留在瀏覽器裡（可用時），下次不必重抓
+  const url = 'data/' + man.bin; let store = null;
+  try { store = await caches.open('anatomy-model'); const hit = await store.match(url); if (hit) return await hit.arrayBuffer(); } catch {}
+  const r = await fetch(url, { priority: 'low' }); if (!r.ok) throw r.status;
+  const R = r.body.getReader(), parts = []; let n = 0; for (;;) { const { done, value } = await R.read(); if (done) break; parts.push(value); n += value.length; tick(Math.min(1, n / man.size)); }
+  const b = new Blob(parts); try { for (const k of await store.keys()) await store.delete(k); await store.put(url, new Response(b)); } catch {} return b.arrayBuffer();
+}
 text('credit', credit ? `3D 模型：${credit}。真人切片：U.S. National Library of Medicine, Visible Human Project（經裁切、翻轉、對位、重組、壓縮）。MRI：同一具大體，同上來源。真人超音波範例：DeepACSA training images（Paul Ritsche，CC BY 4.0，裁切並加上範圍線）。` : '');
-const LAB = credit ? await fetch('data/lab/labels.json').then(r => r.json()).catch(() => null) : null;
-const MRI = credit ? await fetch('data/mri/mri.json').then(r => r.json()).catch(() => []) : [];
+const LAB = credit ? await E.lab.catch(() => null) : null;
+const MRI = credit ? await E.mri.catch(() => []) : [];
 const skin = meshes.find(m => m.system === 'skin');
 // 範圍由骨骼位置決定；lack = 模型在該區沒有、但施打時要注意的結構。
 const byEn = n => meshes.filter(m => new RegExp(n, 'i').test(m.en ?? ''));
@@ -63,7 +67,7 @@ if (!REGIONS.length) REGIONS.push({ name: '假體', min: skin.min, max: skin.max
 
 // ---- 狀態 ----
 // p：目前位置（真人與模型各自的 mm 座標）；切換方向時三個切面都通過這一點。
-const S = { photo: !!credit, plane: 'axial', p: [0, 0, 0], focus: 30, deep: 100, peel: 0, off: new Set(), o: null, d: null, sel: null, mod: 'photo', open: false };
+const S = { photo: !!credit, plane: 'axial', p: [0, 0, 0], focus: 30, deep: 100, peel: 0, off: new Set(), o: null, d: null, sel: null, mod: 'photo', open: false, study: null, fade: .45 };
 const pv = { x: 0, y: 0, k: 1, side: 1 }; // 畫面中心（mm）與縮放（螢幕 px/mm）
 let L = null; // 目前部位的真人組織標籤
 let V = REGIONS[0], c, size, res = null, cuts = [], img = null, px = null;
@@ -81,12 +85,16 @@ cam.add(lamp, lamp.target, rim, rim.target); lamp.target.position.set(0, 0, -1);
 scene.add(cam, new THREE.HemisphereLight(0xffffff, 0x4a3c38, 1.1));
 const GLOSS = { muscle: [.5, 28], organ: [.8, 45], artery: [.7, 50], vein: [.7, 50], nerve: [.4, 30], skin: [.12, 12] };
 const clip = new THREE.Plane(), clip2 = new THREE.Plane(); // clip2：只保留切面後方到部位邊界，遠處的身體不顯示
-const objs = meshes.map(m => {
+const objs = [];
+function addObj(m) {
   const g = new THREE.BufferGeometry();
   g.setAttribute('position', new THREE.BufferAttribute(m.pos, 3)); g.setIndex(new THREE.BufferAttribute(m.idx, 1)); g.computeVertexNormals();
   const o = new THREE.Mesh(g, new THREE.MeshPhongMaterial({ color: SYS[m.system][1], specular: new THREE.Color().setScalar((GLOSS[m.system] ?? [.25])[0] * .35), shininess: (GLOSS[m.system] ?? [0, 20])[1], side: THREE.DoubleSide, transparent: m === skin, opacity: m === skin ? .18 : 1, depthWrite: m !== skin, polygonOffset: m === skin, polygonOffsetFactor: -2, polygonOffsetUnits: -400, forceSinglePass: true }));
-  o.userData = m; scene.add(o); return o;
-});
+  o.userData = m; o.visible = false; scene.add(o); objs.push(o); return o;
+}
+if (ready) meshes.forEach(addObj);
+// 選取神經時，從神經根到這條神經起點的那一段（屬於神經叢或上游神經），用到才建立
+function proxOf(m) { if (m.system === 'nerve' && m.prox?.length && !m.up3 && ready) { m.up3 = makeMesh({ of: m, en: m.en, name: m.name, system: 'nerve', d: m.d }, ...Object.values(tubes(m.prox, m.r + .25))); addObj(m.up3); } return m.up3; }
 const quad = new THREE.Mesh(new THREE.PlaneGeometry(1, 1), new THREE.MeshBasicMaterial({ color: 0xffd24a, transparent: true, opacity: .22, side: THREE.DoubleSide, depthWrite: false }));
 const beam = new THREE.Line(new THREE.BufferGeometry(), new THREE.LineBasicMaterial({ color: 0xffffff, depthTest: false }));
 const dotM = new THREE.Mesh(new THREE.SphereGeometry(3), new THREE.MeshBasicMaterial({ color: 0xffffff, depthTest: false }));
@@ -103,7 +111,7 @@ const xrayM = new THREE.MeshPhongMaterial({ color: 0xa63e34, emissive: 0x8a6a00,
 const fronts = new THREE.Group(), back = new THREE.Plane(); scene.add(fronts);
 const frontM = new THREE.MeshPhongMaterial({ color: 0xa63e34, emissive: 0x8a6a00, transparent: true, opacity: .3, clippingPlanes: [back], ...offCap }), frontB = new THREE.MeshPhongMaterial({ color: 0xeadfc3, transparent: true, opacity: .16, clippingPlanes: [back], ...offCap });
 // ---- 由淺到深變透明：0 = 全部不透明；先皮膚，再依離皮膚的遠近逐一變透明 ----
-let order = []; const FADE = .08, picked = m => !!S.sel?.meshes.includes(m);
+let order = []; const FADE = .08, picked = m => !!S.sel?.meshes.includes(m.of ?? m);
 function rankLayers() { order = meshes.filter(m => m !== skin && [0, 1, 2].every(i => m.max[i] > V.min[i] && m.min[i] < V.max[i])).map(m => m.d ?? 0).sort((a, b) => a - b); }
 const startOf = m => m === skin ? 0 : .1 + (1 - .1 - FADE) * order.filter(d => d < (m.d ?? 0)).length / (order.length || 1);
 const gone = m => Math.max(0, Math.min(1, (S.peel - startOf(m)) / FADE)); // 0 = 原樣，1 = 已變透明
@@ -112,15 +120,16 @@ const FLOOR = { nerve: 1, bone: .4, cartilage: .3, skin: .07 };
 const beside = m => m.system === 'bone' && !picked(m) && !!S.sel?.meshes.some(s => [0, 1, 2].every(i => m.max[i] > s.min[i] - 12 && m.min[i] < s.max[i] + 12)); // 選取構造附近的骨骼：不剖開、半透明，看得出附著在哪裡
 const alphaOf = m => { if (picked(m)) return 1; if (beside(m)) return FLOOR.bone; if (m.system === 'nerve') return nerveSel() ? .35 : 1; const a = m === skin && !$('clip').checked ? .18 : 1, f = Math.min(a, FLOOR[m.system] ?? .06); return a + (f - a) * gone(m); };
 function look() { // 依滑桿與選取更新每個構造的顯示
+  if (S.study) return studyLook();
   const on = $('clip').checked, shell = on && !S.off.has('skin') && S.peel === 0; // 皮膚不透明時內部看不到，只畫皮膚與選取的構造
   for (const o of objs) {
     const m = o.userData, k = o.material, sel = picked(m), by = beside(m), a = alphaOf(m), see = a < 1 || sel;
-    o.visible = (sel || !S.off.has(m.system)) && (!shell || m === skin || sel || by); o.renderOrder = sel ? 3 : 0;
-    k.clippingPlanes = !on ? null : sel || by ? [clip] : shell || m === skin ? [clip] : [clip, clip2]; k.opacity = a; k.depthWrite = a > .3; if (k.transparent !== see) { k.transparent = see; k.needsUpdate = true; }
+    k.emissive.setHex(sel ? 0x8a6a00 : 0); o.visible = m.of ? sel : (sel || !S.off.has(m.system)) && (!shell || m === skin || sel || by); o.renderOrder = sel ? 3 : 0;
+    k.clippingPlanes = !on ? null : sel || by ? [clip] : shell || m === skin ? [clip] : [clip, clip2]; k.opacity = a; k.depthWrite = a > .3 && (a === 1 || m.system !== 'nerve'); if (k.transparent !== see) { k.transparent = see; k.needsUpdate = true; }
   }
   cap.renderOrder = 1;
 }
-function setPeel(p) { if (p < .02) p = 0; S.peel = p; $('peel').value = p * 100; text('peelv', `${Math.round(p * 100)}%`); look(); if (cap.visible) paintCap(); draw3(); }
+function setPeel(p) { if (S.study) { S.fade = p; $('peel').value = p * 100; text('peelv', `${Math.round(p * 100)}%`); look(); return draw3(); } if (p < .02) p = 0; S.peel = p; $('peel').value = p * 100; text('peelv', `${Math.round(p * 100)}%`); look(); if (cap.visible) paintCap(); draw3(); }
 function drawPicked() {
   xrays.clear(); fronts.clear(); for (const r of rings.children) r.geometry.dispose(); rings.clear(); if (!S.sel) return;
   for (const o of objs) if (picked(o.userData)) { const x = new THREE.Mesh(o.geometry, xrayM); x.renderOrder = 2; xrays.add(x); }
@@ -164,7 +173,7 @@ function paint(g, cuts, f, lw, k, bump = false, alpha = () => 1) { // k = px/mm�
     const a = f([0, 1].map(i => l.pts.reduce((t, q) => t + q[i], 0) / l.pts.length)); g.fillStyle = '#ffe14a'; g.strokeStyle = '#2a1c00'; g.lineWidth = .7 * k; g.fill(path([l], f)); g.beginPath(); g.arc(...a, 2 * k, 0, 7); g.fill(); g.stroke(); }
   if (!bump) for (const { m, loops } of cuts) if (S.sel?.meshes.includes(m)) { const p = path(loops.filter(l => l.closed), f); g.fillStyle = '#ffd24a55'; g.fill(p, 'evenodd'); g.strokeStyle = '#000'; g.lineWidth = lw * 5; g.stroke(p); g.strokeStyle = '#ffd24a'; g.lineWidth = lw * 3; g.stroke(p); }
 }
-const cutAll = at => meshes.filter(m => m === skin || !S.off.has(m.system)).map(m => ({ m, loops: sliceMesh(m, S.plane, at) })).filter(x => x.loops.length).map(x => x.m === skin ? { ...x, body: x.loops.map(bodyLoop) } : x)
+const cutAll = at => !ready ? [] : meshes.filter(m => m === skin || !S.off.has(m.system)).map(m => ({ m, loops: sliceMesh(m, S.plane, at).concat(m.up3 && picked(m) ? sliceMesh(m.up3, S.plane, at) : []) })).filter(x => x.loops.length).map(x => x.m === skin ? { ...x, body: x.loops.map(bodyLoop) } : x)
   .sort((a, b) => ORDER.indexOf(a.m.system) - ORDER.indexOf(b.m.system));
 function paintCap() {
   const { u, v } = PLANES[S.plane], far = v === 2 ? 200 : 1e3, lo = [skin.min[u], Math.max(skin.min[v], V.min[v] - far)], hi = [skin.max[u], Math.min(skin.max[v], V.max[v] + far)];
@@ -176,13 +185,13 @@ function paintCap() {
 }
 // 選取後讓整條構造都在畫面裡；已經看得完整、又不是順著長軸看時就不動鏡頭
 let glide = 0, moved = false; ctl.addEventListener('start', () => { cancelAnimationFrame(glide); });
-const dots = m => m.dots ??= Array.from({ length: 80 }, (_, i) => { const k = Math.floor(i * m.pos.length / 240) * 3; return new THREE.Vector3(m.pos[k], m.pos[k + 1], m.pos[k + 2]); }); // 取樣點，算畫面範圍用
+const dots = m => !m.pos ? [] : m.dots ??= Array.from({ length: 80 }, (_, i) => { const k = Math.floor(i * m.pos.length / 240) * 3; return new THREE.Vector3(m.pos[k], m.pos[k + 1], m.pos[k + 2]); }); // 取樣點，算畫面範圍用
 function moveTo(target, pos) {
   cancelAnimationFrame(glide); const a = ctl.target.clone(), b = cam.position.clone(), t0 = performance.now(), T = matchMedia('(prefers-reduced-motion: reduce)').matches ? 1 : 420;
   const step = () => { const t = Math.min(1, (performance.now() - t0) / T), e = t * t * (3 - 2 * t); ctl.target.lerpVectors(a, target, e); cam.position.lerpVectors(b, pos, e); ctl.update(); draw3(); if (t < 1) glide = requestAnimationFrame(step); }; step();
 }
 function frameSel() {
-  const P = S.sel.meshes.flatMap(dots); if (!P.length) return; const bb = new THREE.Box3().setFromPoints(P), o = bb.getCenter(new THREE.Vector3()), e = bb.getSize(new THREE.Vector3()), w = e.toArray(), i = w.indexOf(Math.max(...w)), view = cam.position.clone().sub(ctl.target).normalize();
+  const P = S.sel.meshes.flatMap(m => m.up3 ? [...dots(m), ...dots(m.up3)] : dots(m)); if (!P.length) return; const bb = new THREE.Box3().setFromPoints(P), o = bb.getCenter(new THREE.Vector3()), e = bb.getSize(new THREE.Vector3()), w = e.toArray(), i = w.indexOf(Math.max(...w)), view = cam.position.clone().sub(ctl.target).normalize();
   const end = Math.abs(view.getComponent(i)) > .72 && w[i] > 1.6 * [...w].sort((a, b) => a - b)[1]; cam.updateMatrixWorld(); const seen = P.every(p => { const q = p.clone().project(cam); return Math.abs(q.x) < .97 && Math.abs(q.y) < .97; });
   if (seen && !end) return;
   if (end) { const out = [0, 1, 2].map(k => k === i ? 0 : o.getComponent(k) - c[k]), l = Math.hypot(...out); view.set(...(l > 8 ? out.map(x => x / l) : [-.3, -.95, 0])).setComponent(i, i === 2 ? -1 : .3).normalize(); } // 改從離它最近的那一側看，略帶角度仍看得到切面
@@ -200,6 +209,7 @@ function face() {
 function modelPos() {
   if (!S.photo) return S.p;
   if (L?.toModel) { const q = [...PR[V.name].p]; q[ax().n] = S.p[ax().n]; return L.toModel(q); } // 同一具大體的 CT 骨骼對位
+  if (!ready) return [c[0], c[1], toModelZ(S.p[2], V.name)];
   const { box: b, p } = PR[V.name], z = toModelZ(S.p[2], V.name);
   const off = l => Math.max(l[0] - c[0], c[0] - l[1], 0) + Math.max(l[2] - c[1], c[1] - l[3], 0);
   const m = sliceMesh(skin, 'axial', toModelZ(p[2], V.name)).filter(l => l.pts.length > 20)
@@ -209,6 +219,7 @@ function modelPos() {
   return [lin(S.p[0], b[0], b[1], m[0], m[1]), lin(S.p[1], b[2], b[3], m[2], m[3]), z];
 }
 function sync3() {
+  if (S.study) return;
   const { n, u, v } = PLANES[S.plane], p = [...c]; p[n] = modelPos()[n]; quad.position.set(...p);
   const x = new THREE.Vector3().setComponent(u, 1), y = new THREE.Vector3().setComponent(v, 1);
   quad.quaternion.setFromRotationMatrix(new THREE.Matrix4().makeBasis(x, y, x.clone().cross(y)));
@@ -216,7 +227,7 @@ function sync3() {
   const s = n === 0 ? -1 : 1, on = $('clip').checked; // 水平面移除下方、冠狀面移除前方、矢狀面移除左側
   clip.normal.set(0, 0, 0).setComponent(n, s); clip.constant = -s * p[n]; capAt = p[n];
   back.copy(clip).negate(); clip2.normal.copy(clip.normal).negate(); clip2.constant = s * (s > 0 ? V.max[n] : V.min[n]) + 160; // 多留 16 cm，看得到身體的延伸
-  look(); quad.visible = !on; cap.visible = on; if (on) { caps = S.photo ? cutAll(p[n]) : cuts.length ? cuts : cutAll(p[n]); paintCap(); }
+  look(); quad.visible = !on && ready; cap.visible = on && ready; if (on) { caps = S.photo ? cutAll(p[n]) : cuts.length ? cuts : cutAll(p[n]); paintCap(); }
   drawPicked(); pin();
   draw3();
 }
@@ -387,7 +398,7 @@ function infoOf(k) { // 標籤代碼 → 說明
   return infoOfMesh(meshes[k - 1]);
 }
 function infoOfMesh(m) {
-  if (m.system === 'nerve') return { zh: m.name, en: m.en, sys: 'nerve', codes: new Set(), meshes: [m], note0: '依教科書走向畫在模型上的示意，不是實際掃描；照片上沒有標出神經。' };
+  if (m.system === 'nerve') return { zh: m.name, en: m.en, sys: 'nerve', codes: new Set(), meshes: [m], note0: '從神經根畫起，依教科書走向畫在模型上的示意，不是實際掃描；照片上沒有標出神經。' };
   const i = meshes.indexOf(m), codes = new Set([i + 1, ...extraOf(i)]); if (/ rib\b/i.test(m.en ?? '')) codes.add(1216);
   return { zh: m.name, en: m.en, sys: m.system, codes, meshes: [m] };
 }
@@ -397,9 +408,10 @@ const inSkin = (cuts, q) => !!cuts.find(x => x.m === skin)?.body.some(l => insid
 // at = 在真人切片上點到的位置；at3 = 在模型上點到的位置；keep = 保留目前的探頭線
 let base = 0;
 function select(info, { at = null, at3 = null, keep = false } = {}) {
-  for (const o of objs) o.material.emissive.setHex(info?.meshes.includes(o.userData) ? 0x8a6a00 : 0);
+  if (S.study) return pick(info); info?.meshes.forEach(proxOf);
   const was = S.sel, same = was?.meshes.length && info && was.meshes.join() === info.meshes.join() && was.meshes[0] === info.meshes[0];
-  S.sel = info && { ...info, at, at3, keep, note: '' }; S.open = false;
+  S.sel = info && { ...info, at, at3, keep, note: '' }; S.open = false; if (S.park) S.fresh = true;
+  if (cap.visible && [was, info].some(x => x?.meshes.some(m => m.up3))) caps = cutAll(capAt); // 神經根那一段也要在剖面上標出來
   if (!same) { if (info?.meshes.length) { if (!was?.meshes.length) base = S.peel; setPeel(Math.min(1, Math.max(...info.meshes.map(startOf)) + FADE)); frameSel(); } else if (was?.meshes.length) { setPeel(base); if (moved) face(); } } // 比它淺的自動變透明；取消選取就還原
   if (S.photo && info?.codes.size && !at && L) { // 從模型點選：目前切片沒有就跳到最近一張有的
     const { n, u, v } = ax(), r = $('pos'), q = L.mask(n, u, v, S.p[n], info.codes).any ? S.p[n] : L.nearest(n, info.codes, S.p[n], +r.min, +r.max, +r.step);
@@ -442,10 +454,11 @@ function tag() {
   const s = S.sel, t = $('tag'); t.hidden = $('dot').hidden = !s; if (!s) return;
   const n = s.en && (!s.sys || s.sys === 'muscle') ? nerveOf(s.en) : null, row = (k, x) => el('div', {}, el('span', { textContent: k }), x);
   const nv = n && nerveMesh(n.nerve, s.en), ner = s.sys === 'nerve' ? s.meshes[0] : null, by = ner && neighbours(ner);
-  const more = [ner?.root && row('神經根', ner.root), ner && row('走向', ner.course), by && row('此切面旁邊', by), n && row('神經', nv ? el('button', { className: 'go', textContent: n.nerve + '\u00a0▸', onclick: e => { e.stopPropagation(); select(infoOfMesh(nv)); } }) : n.nerve), n && row('神經根', n.root), s.sys && s.sys !== 'muscle' && s.sys !== 'nerve' && row('類別', SYS[s.sys][0]), s.depth && row('此切面深度', s.depth), s.near && row('點選處離最近體表', s.near)].filter(Boolean);
+  const more = [ner?.root && row('神經根', ner.root), ner && row('走向', ner.course), by && row('此切面旁邊', by), n && row('神經', nv ? el('button', { className: 'go', textContent: n.nerve + '\u00a0▸', onclick: e => { e.stopPropagation(); S.study ? study(nv) : select(infoOfMesh(nv)); } }) : n.nerve), n && row('神經根', n.root), s.sys && s.sys !== 'muscle' && s.sys !== 'nerve' && row('類別', SYS[s.sys][0]), s.depth && row('此切面深度', s.depth), s.near && row('點選處離最近體表', s.near)].filter(Boolean);
+  if (ner && !S.study) more.push(el('button', { textContent: '看它支配的肌肉', onclick: e => { e.stopPropagation(); study(ner); } }));
   const x = EXAMPLES.find(e => e[0].test(s.en ?? '')); if (x) more.push(el('button', { textContent: '看真人超音波', onclick: e => { e.stopPropagation(); $('ximg').src = `data/us/${x[1]}.webp`; $('ximg').alt = x[2] + '超音波'; text('xcap', x[2] + '。黃虛線是專家圈出的範圍。不同人、拼接全景影像。'); $('ex').showModal(); } }));
   $('tag').classList.toggle('open', S.open); $('tag').setAttribute('aria-expanded', S.open);
-  $('info').replaceChildren(el('b', { textContent: s.zh + (more.length && !S.open ? '\u00a0▸' : '') }), ...[s.en && el('i', { textContent: s.en }), ...(S.open ? more : []), S.open && s.note0 && el('p', { textContent: s.note0 }), s.note && el('p', { textContent: s.note })].filter(Boolean)); placeTag();
+  $('info').replaceChildren(el('b', { textContent: s.zh + (more.length && !S.open ? '\u00a0▸' : '') }), ...[s.en && el('i', { textContent: s.en })].filter(Boolean)); $('more').replaceChildren(...[...(S.open ? more : []), S.open && s.note0 && el('p', { textContent: s.note0 }), s.note && el('p', { textContent: s.note })].filter(Boolean)); placeTag();
 }
 // 標籤錨點：優先放在切面上該構造的中央
 function pin() {
@@ -455,7 +468,7 @@ function pin() {
   else if (ls.length) { const l = ls.reduce((a, b) => b.pts.length > a.pts.length ? b : a), q = [0, 1].map(i => l.pts.reduce((t, p) => t + p[i], 0) / l.pts.length);
     if (!inside(l, q)) { const X = l.pts.flatMap((a, i) => { const e = l.pts[(i + 1) % l.pts.length]; return (a[1] > q[1]) !== (e[1] > q[1]) ? [a[0] + (e[0] - a[0]) * (q[1] - a[1]) / (e[1] - a[1])] : []; }).sort((a, b) => a - b); let w = 0; for (let i = 0; i + 1 < X.length; i += 2) if (X[i + 1] - X[i] > w) { w = X[i + 1] - X[i]; q[0] = (X[i] + X[i + 1]) / 2; } } // 彎月形肌肉：重心在外面時改取同高度最寬處的中點
     pinAt = new THREE.Vector3().setComponent(n, capAt).setComponent(u, q[0]).setComponent(v, q[1]); }
-  else if (s.meshes.length) { const m = s.meshes[0]; pinAt = new THREE.Vector3(...(m.mid ?? m.min.map((x, i) => (x + m.max[i]) / 2))); }
+  else if (s.meshes.length) { const m = s.meshes[0]; const o = new THREE.Vector3(...(m.mid ?? m.min.map((x, i) => (x + m.max[i]) / 2))); pinAt = m.mid ? o : dots(m).reduce((a, b) => !a || b.distanceTo(o) < a.distanceTo(o) ? b : a, null) ?? o; }
   else { const q = s.at && L?.toModel ? L.toModel(s.at) : [...c]; if (cap.visible) q[n] = capAt; pinAt = new THREE.Vector3(...q); }
   tag();
 }
@@ -470,19 +483,23 @@ function placeTag() { // 標籤放在目標外面，用線指回去
     const p = 6 + (W - w - 12) * i / 8, q = 6 + (H - h - 12) * j / 8, dx = Math.max(p - x, 0, x - p - w), dy = Math.max(q - y, 0, y - q - h), far = Math.hypot(dx, dy), cost = over(p, q, b) * 3 + over(p, q, mr) * 20 + hide(p, q) * 900 + Math.abs(far - 34) + (far < 20 ? 400 : 0);
     if (!best || cost < best[0]) best = [cost, p, q];
   }
-  const [, p, q] = best; t.style.transform = `translate(${p}px,${q}px)`; d.style.transform = `translate(${x}px,${y}px)`; d.hidden = x < 0 || y < 0 || x > W || y > H;
-  const ex = Math.max(p, Math.min(p + w, x)), ey = Math.max(q, Math.min(q + h, y)); for (const e of ln.children) for (const [k, z] of [['x1', ex], ['y1', ey], ['x2', x], ['y2', y]]) e.setAttribute(k, z);
+  let p = best[1] + o.left, q = best[2] + o.top; const X = x + o.left, Y = y + o.top, inBox = !(x < 0 || y < 0 || x > W || y > H);
+  if (S.park) { const a = Math.max(4, Math.min(innerWidth - w - 4, S.park[0])), b = Math.max(4, Math.min(innerHeight - Math.min(h, 60) - 4, S.park[1])); if (S.fresh && X > a - 8 && X < a + w + 8 && Y > b - 8 && Y < b + h + 8) S.park = null; else { p = a; q = b; } S.fresh = false; } // 使用者放好的位置；只有剛好蓋住新目標時才自動讓開
+  $('more').style.maxHeight = `${Math.max(90, (S.park ? innerHeight - q : H) - $('info').offsetHeight - 28)}px`;
+  t.style.transform = `translate(${p}px,${q}px)`; d.style.transform = `translate(${X}px,${Y}px)`; d.hidden = !inBox; ln.toggleAttribute('hidden', !inBox);
+  const ex = Math.max(p, Math.min(p + w, X)), ey = Math.max(q, Math.min(q + h, Y)); for (const e of ln.children) for (const [k, z] of [['x1', ex], ['y1', ey], ['x2', X], ['y2', Y]]) e.setAttribute(k, z);
 }
 const NEAR = [[0, 0], ...[5, 10].flatMap(r => Array.from({ length: 8 }, (_, i) => [r * Math.cos(i * Math.PI / 4), r * Math.sin(i * Math.PI / 4)]))]; // 沒點中時往外找 10 px
 const ray = new THREE.Raycaster(); let down3 = null;
-renderer.domElement.addEventListener('pointerdown', e => { $('menu').open = false; down3 = e.isPrimary ? [e.clientX, e.clientY] : null; });
+renderer.domElement.addEventListener('pointerdown', e => { $('panel').close(); down3 = e.isPrimary ? [e.clientX, e.clientY] : null; });
 renderer.domElement.addEventListener('pointerup', e => {
   if (!down3 || Math.hypot(e.clientX - down3[0], e.clientY - down3[1]) > 8) return; down3 = null;
   const b = box.getBoundingClientRect(); ray.setFromCamera(new THREE.Vector2((e.clientX - b.left) / b.width * 2 - 1, 1 - (e.clientY - b.top) / b.height * 2), cam);
+  if (S.study) { const hit = ray.intersectObjects(objs.filter(o => o.visible && (S.study.nerves.has(o.userData.of ?? o.userData) || S.study.muscles.has(o.userData))))[0]; return pick(hit ? infoOfMesh(hit.object.userData) : null, hit?.point.toArray()); }
   const { u, v } = PLANES[S.plane], on = cap.visible, h = on ? ray.intersectObject(cap)[0] : null, q = h && h.point.toArray(), q2 = q && [q[u], q[v]];
   const solid = !on || S.peel > 0 || S.off.has('skin') ? ray.intersectObjects(objs.filter(o => o.visible && o.userData !== skin && (picked(o.userData) || alphaOf(o.userData) > .3))).find(x => !on || picked(x.object.userData) || (clip.distanceToPoint(x.point) > 0 && clip2.distanceToPoint(x.point) > 0)) : null;
   if (q && inSkin(caps, q2)) { const z = cam.position.distanceTo(h.point) * 2 * Math.tan(cam.fov * Math.PI / 360) / b.height, m = NEAR.map(d => hitCut(caps, [q2[0] + d[0] * z, q2[1] + d[1] * z])[0]).find(Boolean); if (m || !solid) return select(m ? infoOfMesh(m) : { zh: '脂肪或模型沒有的組織', meshes: [], codes: new Set() }, { at3: q }); }
-  select(solid ? infoOfMesh(solid.object.userData) : null, { at3: solid?.point.toArray() });
+  select(solid ? infoOfMesh(solid.object.userData.of ?? solid.object.userData) : null, { at3: solid?.point.toArray() });
 });
 function tap2(w) {
   if (!w) return;
@@ -502,7 +519,7 @@ function under(e) {
   if (S.photo) return;
   const { u, v } = ax(), w = world(e); text('tip', hitCut(cuts, [w[u], w[v]]).map(m => m.name).slice(0, 3).join('、'));
 }
-cv.onpointerdown = e => { $('menu').open = false; cv.setPointerCapture(e.pointerId); touch.set(e.pointerId, rel(e)); grab = e.button === 2 || e.shiftKey; start = touch.size > 1 || grab ? null : world(e); tapAt = start && rel(e); };
+cv.onpointerdown = e => { $('panel').close(); cv.setPointerCapture(e.pointerId); touch.set(e.pointerId, rel(e)); grab = e.button === 2 || e.shiftKey; start = touch.size > 1 || grab ? null : world(e); tapAt = start && rel(e); };
 cv.onpointermove = e => {
   under(e); const old = touch.get(e.pointerId); if (!old) return; const now = rel(e); touch.set(e.pointerId, now);
   if (tapAt && Math.hypot(now[0] - tapAt[0], now[1] - tapAt[1]) > 8) tapAt = null;
@@ -558,7 +575,6 @@ function setMode(photo) {
 function setRegion(r) {
   V = r; c = r.min.map((x, i) => (x + r.max[i]) / 2); size = Math.max(...r.max.map((x, i) => x - r.min[i]));
   for (const b of $('regions').children) b.setAttribute('aria-pressed', b.textContent === r.name); text('now', r.name);
-  $('nvs').replaceChildren(...meshes.filter(m => m.system === 'nerve' && !m.en.startsWith('Left') && m.pts3().some(q => q.every((x, i) => x > V.min[i] && x < V.max[i]))).map(m => el('button', { textContent: m.name.replace('右 ', ''), onclick: () => { $('menu').open = false; select(infoOfMesh(m)); } })));
   ctl.target.set(...c); cam.position.set(c[0] - size * .5, c[1] - size * 1.9, c[2] + size * .7); cam.near = size / 50; cam.updateProjectionMatrix(); ctl.update();
   L = null; select(null); base = 0; rankLayers(); setPeel(0); setMode(S.photo); loadLab(r.name);
 }
@@ -569,9 +585,9 @@ async function loadLab(name) {
   try { const v = await labs.get(name); if (V.name === name) { L = v; if (S.photo) { sync3(); face(); if (S.mod === 'us' && !S.o) place(); draw2(); draw3(); } } } catch { labs.delete(name); text('tip', '組織標籤載入失敗，請重選部位。'); }
 }
 for (const [p, t] of [['axial', '水平'], ['coronal', '冠狀'], ['sagittal', '矢狀']]) { const b = el('button', { textContent: t, onclick: () => setPlane(p) }); b.dataset.p = p; $('planes').append(b); }
-for (const r of REGIONS) $('regions').append(el('button', { textContent: r.name, onclick: () => { setRegion(r); $('menu').open = false; } }));
+for (const r of REGIONS) $('regions').append(el('button', { textContent: r.name, onclick: () => { $('panel').close(); if (S.study) leave(); setRegion(r); } }));
 for (const s of ORDER.filter(s => meshes.some(m => m.system === s))) {
-  const i = el('input', { type: 'checkbox', checked: true, onchange: () => { S.off[i.checked ? 'delete' : 'add'](s); if (!S.photo) loadSlice(); sync3(); } });
+  const i = el('input', { type: 'checkbox', checked: true, onchange: () => { S.off[i.checked ? 'delete' : 'add'](s); if (!i.checked && S.sel?.meshes[0]?.system === s) select(null); if (!S.photo) loadSlice(); sync3(); } });
   $('sys').append(el('label', {}, i, sw(s), SYS[s][0]));
 }
 $('pos').oninput = e => go(+e.target.value);
@@ -582,8 +598,85 @@ function slide(r, vertical, set) {
   r.addEventListener('pointerdown', e => { e.preventDefault(); r.focus({ preventScroll: true }); r.setPointerCapture(e.pointerId); at(e); }); r.addEventListener('pointermove', e => { if (r.hasPointerCapture(e.pointerId)) at(e); });
 }
 slide($('pos'), true, go); slide($('peel'), true, v => setPeel(v / 100)); $('peel').oninput = e => setPeel(+e.target.value / 100); slide($('focus'), false, setFocus);
-const scrolls = e => e.target.closest?.('#panel,.chips,#tag.open,dialog'); document.addEventListener('touchmove', e => { if (!scrolls(e) && e.cancelable) e.preventDefault(); }, { passive: false });
-$('clip').onchange = () => { sync3(); face(); draw3(); }; $('untag').onclick = e => { e.stopPropagation(); select(null); }; $('tag').onclick = () => { S.open = !S.open; tag(); }; $('tag').onkeydown = e => { if (e.target === $('tag') && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); $('tag').click(); } }; $('xclose').onclick = () => $('ex').close(); $('focus').oninput = e => setFocus(+e.target.value); $('close').onclick = () => { if (S.sel) S.sel.keep = true; clear(); draw2(); draw3(); };
+const scrolls = e => e.target.closest?.('#panel,.chips,#tag.open #more,#study,dialog'); document.addEventListener('touchmove', e => { if (!scrolls(e) && e.cancelable) e.preventDefault(); }, { passive: false });
+$('clip').onchange = () => { sync3(); face(); draw3(); }; $('untag').onclick = e => { e.stopPropagation(); select(null); }; $('tag').onclick = () => { if (dragged) { dragged = false; return; } S.open = !S.open; tag(); }; $('tag').onkeydown = e => { if (e.target === $('tag') && (e.key === 'Enter' || e.key === ' ')) { e.preventDefault(); $('tag').click(); } }; $('xclose').onclick = () => $('ex').close(); $('focus').oninput = e => setFocus(+e.target.value); $('close').onclick = () => { if (S.sel) S.sel.keep = true; clear(); draw2(); draw3(); };
 new ResizeObserver(() => { const w = box.clientWidth, h = box.clientHeight; renderer.setSize(w, h, false); cam.aspect = w / h; cam.updateProjectionMatrix(); draw3(); }).observe(box);
-new ResizeObserver(() => { const s = Math.min(cv.clientWidth, cv.clientHeight); if (s && pv.side) pv.k *= s / pv.side; pv.side = s; if (res && S.photo) strip($('layers')); draw2(); }).observe(cv);
+new ResizeObserver(() => { const s = Math.min(cv.clientWidth, cv.clientHeight); if (!s) return; if (pv.side) pv.k *= s / pv.side; pv.side = s; if (res && S.photo) strip($('layers')); draw2(); }).observe(cv);
+// 字卡可以拖到任何地方；展開時抓標題那一塊拖，內文維持捲動
+let dragged = false, hold = null; const T = $('tag');
+T.addEventListener('pointerdown', e => { dragged = false; if (e.target.closest('button,#more')) return; const b = T.getBoundingClientRect(); hold = [e.clientX, e.clientY, b.left, b.top]; T.setPointerCapture(e.pointerId); });
+T.addEventListener('pointermove', e => { if (!hold) return; const x = e.clientX - hold[0], y = e.clientY - hold[1]; if (!dragged && Math.hypot(x, y) < 7) return; dragged = true; S.fresh = false; S.park = [hold[2] + x, hold[3] + y]; placeTag(); });
+for (const k of ['pointerup', 'pointercancel']) T.addEventListener(k, () => { hold = null; });
+
+// ---- 神經學習：只留這條神經（從神經根到末端）與它支配的肌肉 ----
+const keyOf = m => m.en.replace(/^(Right|Left) /, ''), leftOf = m => /\bleft\b/i.test(m.en ?? ''), bare = m => m.name.replace(/^[左右] /, '');
+const LISTS = [['頸、肩', 'brachial plexus,suprascapular nerve,axillary nerve,accessory nerve,dorsal scapular nerve,long thoracic nerve,greater occipital nerve'], ['上臂到手', 'musculocutaneous nerve,median nerve,anterior interosseous nerve,ulnar nerve,radial nerve,superficial branch of radial nerve,deep branch of radial nerve'],
+  ['腰、臀、大腿', 'lumbosacral plexus,superior gluteal nerve,inferior gluteal nerve,femoral nerve,saphenous nerve,obturator nerve,lateral cutaneous nerve of thigh'], ['坐骨神經到足', 'sciatic nerve,tibial nerve,common fibular nerve,deep fibular nerve,superficial fibular nerve,sural nerve,medial plantar nerve,lateral plantar nerve']];
+const FROM = { back: [.25, 1, .12], side: [-1, .35, .1], sole: [-.3, .75, -.75], front: [-.3, -1, .12] }, LOOK = { sciatic: 'back', tibial: 'back', gluteal: 'back', radial: 'back', axillary: 'back', suprascapular: 'back', scapular: 'back', occipital: 'back', accessory: 'back', sural: 'back', 'long thoracic': 'side', plantar: 'sole', 'common fibular': 'side', 'superficial fibular': 'side', 'cutaneous nerve of thigh': 'side' };
+let supplied = null; // 神經 → 肌肉
+function supply(m) {
+  if (!supplied) { supplied = new Map(); const names = [false, true].map(l => meshes.filter(x => x.system === 'nerve' && /^(Right|Left)/.test(x.en) && leftOf(x) === l).flatMap(x => bare(x).split('／').map(z => [z, x])));
+    for (const x of meshes) if (x.system === 'muscle') { const n = nerveOf(x.en); if (n) for (const k of mentioned(n.nerve, names[+leftOf(x)])) supplied.set(k, [...(supplied.get(k) ?? []), x]); } }
+  return supplied.get(m) ?? [];
+}
+function groupsOf(m) {
+  const sub = meshes.filter(x => x.system === 'nerve' && x.up === keyOf(m) && leftOf(x) === leftOf(m)).flatMap(groupsOf), taken = new Set(sub.flatMap(g => g.muscles)), re = DIRECT[keyOf(m)];
+  const direct = re ? meshes.filter(x => x.system === 'muscle' && leftOf(x) === leftOf(m) && re.test(nerveOf(x.en)?.nerve ?? '')) : [];
+  return [{ nerve: m, muscles: supply(m).filter(x => !taken.has(x)) }, ...(direct.length ? [{ title: '由神經叢直接分出（沒有畫路徑）', muscles: direct }] : []), ...sub];
+}
+function study(m) {
+  $('panel').close(); $('ex').close(); if (!S.study) { select(null); S.back = S.peel; }
+  const groups = groupsOf(m); S.sel = null; S.study = { m, groups, nerves: new Set([m, ...groups.map(g => g.nerve).filter(Boolean)]), muscles: new Set(groups.flatMap(g => g.muscles)) };
+  document.body.classList.add('study'); text('now', '神經學習'); text('r0', '肌肉'); text('r1', '透明'); $('peel').setAttribute('aria-label', '肌肉透明度');
+  proxOf(m); cap.visible = quad.visible = beam.visible = dotM.visible = false; for (const x of [xrays, fronts, rings]) x.clear(); setPeel(S.fade);
+  const chips = g => { const by = new Map(); for (const x of g.muscles) by.set(bare(x), [...(by.get(bare(x)) ?? []), x]);
+    return [...by].map(([zh, ms]) => { const n = nerveOf(ms[0].en), b = el('button', { textContent: zh, onclick: () => S.sel?.meshes[0] === ms[0] ? pick(null) : pick({ ...infoOfMesh(ms[0]), meshes: ms }) }); b.ms = ms; const share = /；|小部分|可能|、(?![^（]*）)/.test(n.nerve); if (share) b.append(el('small', { textContent: '共同支配' })); return b; }); };
+  const row = (k, x) => x && el('p', {}, el('span', { textContent: k }), x), any = S.study.muscles.size;
+  $('study').replaceChildren(el('div', { className: 'top' }, el('h2', { textContent: m.name }, el('i', { textContent: m.en })), el('button', { textContent: '換一條', onclick: () => openPanel('nerve') }), el('button', { textContent: '結束', onclick: () => { leave(); setRegion(V); } })),
+    ...[row('神經根', m.root), row('走向', m.course), row('感覺', m.sense)].filter(Boolean),
+    el('h3', { textContent: any ? '支配的肌肉（點一下單獨看）' : m.sense ? '這條是感覺神經，不支配肌肉。' : '這條沒有列出支配的肌肉。' }),
+    ...groups.filter(g => g.muscles.length || (g.nerve && g.nerve !== m)).flatMap(g => [g.nerve === m ? '' : g.nerve ? el('button', { className: 'br', textContent: `分支：${bare(g.nerve)} ▸`, onclick: () => study(g.nerve) }) : el('p', { textContent: g.title }), el('div', { className: 'wrap' }, ...(g.muscles.length ? chips(g) : [el('p', { textContent: meshes.some(x => x.up === keyOf(g.nerve)) ? '肌肉由下面的分支支配' : '感覺為主，沒有列出肌肉' })]))]),
+    el('div', { className: 'wrap' }, el('button', { textContent: '看整條', onclick: () => { pick(null); frameStudy(); } }), el('button', { textContent: '到切面上看', onclick: () => toCut(m) })),
+    note('神經是依教科書走向畫的示意，不能用來判斷施打時能否避開。模型沒有收錄的肌肉不會列出。'));
+  $('study').scrollTop = 0; tag(); $('lead').toggleAttribute('hidden', true); frameStudy();
+}
+function studyLook() {
+  const { m: main, nerves, muscles } = S.study, sel = S.sel?.meshes.length ? S.sel.meshes : null, lo = [0, 1, 2].map(i => Math.min(...[...nerves, ...muscles, main.up3 ?? main].map(x => x.min[i])) - 25), hi = [0, 1, 2].map(i => Math.max(...[...nerves, ...muscles, main.up3 ?? main].map(x => x.max[i])) + 25);
+  for (const o of objs) {
+    const m = o.userData, k = o.material, own = m.of ?? m, hit = !!sel?.includes(own); let a = 0;
+    if (m.of ? own === main : nerves.has(m)) a = 1; else if (m.en === 'Spinal cord' || m.en === 'Cauda equina') a = .5; else if (muscles.has(m)) a = hit ? .85 : (1 - .92 * S.fade) * (sel ? .3 : 1);
+    else if (m === skin) a = .06; else if ((m.system === 'bone' || /intervertebral disk/i.test(m.en)) && [0, 1, 2].every(i => m.max[i] > lo[i] && m.min[i] < hi[i]) && (m.min[0] * m.max[0] < 0 || (m.min[0] > 0) === leftOf(main))) a = .3;
+    o.visible = a > 0; o.renderOrder = m === skin ? 0 : m.system === 'nerve' ? 3 : m.system === 'muscle' ? 2 : 1; k.clippingPlanes = null; k.opacity = a; k.depthWrite = a > .8;
+    k.emissive.setHex(own === main ? 0x8a6a00 : hit ? 0x7a5200 : 0); if (!k.transparent) { k.transparent = true; k.needsUpdate = true; }
+  }
+  for (const b of $('study').querySelectorAll('.wrap button')) if (b.ms) b.setAttribute('aria-pressed', !!sel?.includes(b.ms[0]));
+}
+function pick(info, at3 = null) { // 學習模式裡點肌肉或神經
+  if (info?.meshes.length === 1 && info.meshes[0].of) info = infoOfMesh(info.meshes[0].of);
+  if (info?.sys === 'muscle') { const g = S.study.groups.find(g => g.muscles.includes(info.meshes[0])); if (g) info = { ...info, meshes: g.muscles.filter(x => x.name === info.meshes[0].name) }; }
+  S.sel = info && { ...info, at3, note: '' }; S.open = false; if (S.park) S.fresh = true; look(); if (info && !at3) frameStudy(info.meshes); pin(); if (!info) placeTag(); draw3();
+  if (at3) $('study').querySelector('[aria-pressed=true]')?.scrollIntoView({ block: 'nearest' });
+}
+function frameStudy(ms) {
+  const { m, nerves, muscles } = S.study, P = (ms ?? [...nerves, ...muscles, ...(m.up3 ? [m.up3] : [])]).flatMap(dots); if (!P.length) return draw3();
+  const bb = new THREE.Box3().setFromPoints(P), o = bb.getCenter(new THREE.Vector3()), e = bb.getSize(new THREE.Vector3()), t = Math.tan(cam.fov * Math.PI / 360), view = ms ? cam.position.clone().sub(ctl.target) : new THREE.Vector3(...FROM[LOOK[Object.keys(LOOK).find(k => m.en.includes(k))] ?? 'front']);
+  if (!ms && leftOf(m)) view.x *= -1; const wide = Math.hypot(e.x, e.y), far = Math.max(e.z / 2 / t, wide / 2 / t / cam.aspect, ms ? 90 / t : 0) * 1.22 + wide / 2; if (!ms) o.z += e.z * .03;
+  cam.near = 5; cam.updateProjectionMatrix(); moveTo(o, o.clone().addScaledVector(view.normalize(), far));
+}
+function leave() { S.study = null; S.sel = null; S.park = null; document.body.classList.remove('study'); text('r0', '淺層'); text('r1', '深層'); $('peel').setAttribute('aria-label', '由淺到深變透明'); $('tag').hidden = $('dot').hidden = true; $('lead').toggleAttribute('hidden', true); }
+function toCut(m) { // 回到切面查詢，選好這條神經；目前部位看不到它就換到看得最多的部位
+  const n = r => m.lines.reduce((s, l) => { for (let i = 0; i < l.length; i += 3) if ([0, 1, 2].every(k => l[i + k] > r.min[k] && l[i + k] < r.max[k])) s++; return s; }, 0); leave(); setRegion(n(V) > 5 ? V : REGIONS.reduce((a, b) => n(b) > n(a) ? b : a)); select(infoOfMesh(m));
+}
+function openPanel(t) { for (const b of $('tabs').children) b.setAttribute('aria-pressed', b.dataset.t === t); $('t-cut').hidden = t !== 'cut'; $('t-nerve').hidden = t !== 'nerve'; if (!$('panel').open) $('panel').showModal(); $('panel').scrollTop = 0; }
+for (const b of $('tabs').children) b.onclick = () => openPanel(b.dataset.t);
+$('menu').onclick = () => openPanel(S.study ? 'nerve' : 'cut'); $('shut').onclick = () => $('panel').close(); $('panel').onclick = e => { if (e.target === $('panel')) $('panel').close(); };
+for (const [t, ks] of LISTS) $('t-nerve').append(el('h3', { textContent: t }), el('div', { className: 'wrap' }, ...ks.split(',').map(k => meshes.find(m => m.en === 'Right ' + k)).filter(Boolean).map(m => el('button', { textContent: bare(m), onclick: () => study(m) }))));
 setRegion(REGIONS.find(r => r.name === '腰') ?? V);
+// 背景載入 3D：分批建立，不卡住畫面
+if (man) (async () => {
+  const say = t => text('busy', t); try {
+    const G = unpack(await gunzip(await fetchModel(f => say(`3D 模型載入中 ${Math.round(f * 100)}%`))), man); say('3D 模型建立中…'); let t = performance.now();
+    for (let i = 0; i < meshes.length; i++) { const m = meshes[i]; Object.assign(m, G[i] ?? tubes(m.lines, m.r)); addObj(m); if (performance.now() - t > 24) { await new Promise(r => setTimeout(r)); t = performance.now(); } }
+    ready = true; $('busy').hidden = true; if (S.study) { proxOf(S.study.m); look(); frameStudy(); } else { S.sel?.meshes.forEach(proxOf); sync3(); face(); if (S.sel?.meshes.length) frameSel(); if (S.sel && !S.photo) showSel(); }
+  } catch (e) { console.error(e); say('3D 模型載入失敗，請重新整理。下方照片仍可使用。'); }
+})();

@@ -150,3 +150,15 @@ export function bodyLoop(l) {
   for (let i = 0; i < n; i += step) for (let j = i + 2; j < i + n; j += step) { const a = Math.abs(s[j] - s[i] + X(p[j % n], p[i])); if (a > best) { best = a; at = [i, j]; } }
   return { closed: true, pts: Array.from({ length: at[1] - at[0] + 1 }, (_, k) => p[(at[0] + k) % n]) };
 }
+
+// 還原 tools/pack.py 壓縮的模型：座標差分 + zigzag、索引高水位編碼，各拆成高低位元組
+export function unpack(buf, man) {
+  const b = new Uint8Array(buf), S = man.structures; let N = 0, I = 0; for (const s of S) { N += s.vCount * 3; I += s.iCount; }
+  if (b.length !== (N + I) * 2) throw new Error('模型大小不符'); let p = 0, q = 0; const iAt = N * 2;
+  return S.map(s => {
+    const n = s.vCount, pos = new Float32Array(n * 3), idx = new Uint32Array(s.iCount);
+    for (let k = 0; k < 3; k++) for (let i = 0, a = 0; i < n; i++, p++) { const z = b[p] << 8 | b[N + p]; a += (z >> 1) ^ -(z & 1); pos[i * 3 + k] = s.o[k] + a * man.q; }
+    for (let i = 0, top = 0; i < s.iCount; i++, q++) { const j = top - (b[iAt + q] << 8 | b[iAt + I + q]); idx[i] = j; if (j === top) top++; }
+    return { pos, idx };
+  });
+}

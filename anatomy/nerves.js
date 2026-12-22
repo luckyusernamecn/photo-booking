@@ -41,3 +41,10 @@ const N = [
   ['abductor hallucis|flexor digitorum brevis|flexor hallucis brevis|first lumbrical.*foot', '足底內側神經', 'S1–S3'], ['foot|flexor accessorius|adductor hallucis', '足底外側神經', 'S2–S3'],
 ].map(([re, nerve, root, not]) => ({ re: new RegExp(re, 'i'), nerve, root, not }));
 export const nerveOf = en => N.find(x => x.re.test(en) && !x.not?.test(en)) ?? null;
+
+// 沒有畫出路徑、由神經叢直接分出的肌支
+export const DIRECT = { 'brachial plexus': /(內側|外側)胸神經|肩胛下神經|胸背神經|鎖骨下肌神經/, 'lumbosacral plexus': /梨狀肌神經|閉孔內肌神經|股方肌神經|腰神經前支/ };
+// 神經支配文字裡提到哪幾條神經。names：[[中文名, 值], …]；名稱長的先比，避免「橈神經」吃掉「橈神經深支」
+export function mentioned(text, names) {
+  const out = new Set(); for (const [z, v] of [...names].sort((a, b) => b[0].length - a[0].length)) if (text.includes(z)) { text = text.replaceAll(z, '#'); out.add(v); } return out;
+}

@@ -63,7 +63,7 @@ def line(*W_,pierce=(),sm=9):
         for j in np.flatnonzero(bone[tuple(u.T)]):  # 平滑後擦到骨頭的點推回骨外
             r=5; lo=np.maximum(u[j]-r,0); s=tuple(slice(l,l+2*r+1) for l in lo); w=np.argwhere(~bone[s]&B[s])+lo
             if len(w): P[j]=w[np.argmin(((w-u[j])**2).sum(1))]*H+O
-    P=nd.gaussian_filter1d(P,2,axis=0,mode='nearest'); return P[np.unique(np.r_[np.arange(0,len(P),4),len(P)-1])]
+    e=P[[0,-1]].copy(); P=nd.gaussian_filter1d(P,2,axis=0,mode='nearest'); P[[0,-1]]=e; return P[np.unique(np.r_[np.arange(0,len(P),4),len(P)-1])]
 OUT=[]
 def nerve(en,zh,root,r,*lines): OUT.append(dict(en=f'{side} {en}',zh=('右 ' if side=='Right' else '左 ')+zh,root=root,r=r,lines=[np.round(l,1).tolist() for l in lines])); print(side,en,[len(l) for l in lines],flush=True)
 R=np.array
@@ -90,7 +90,7 @@ if side=='Right':
 SA,SM='^@ scalenus anterior','^@ scalenus medius'
 U,M,Lw=[mid(SA,SM,z) for z in(1386,1372,1358)]; AX='^@ axillary artery'; SC='^@ subclavian artery'; sc=lambda l,d:cen(SC,l,d,0); ax=lambda l,d:cen(AX,l,d,0)
 dU,dM,dL=sc(76,(0,8,8)),sc(76,(0,9,3)),sc(76,(0,6,-4)); lc,pc,mc=ax(112,(0,-4,5)),ax(112,(0,6,1)),ax(112,(0,0,-6))
-nerve('brachial plexus','臂神經叢','C5–T1',1.9,*[root(z,t,dz=2) for z,t in((1411,U),(1399,U),(1387,M),(1371,Lw),(1351,Lw))],line(U,dU,lc),line(M,dM,lc),line(Lw,dL,mc),line(dU,pc),line(dM,pc),line(dL,pc))
+nerve('brachial plexus','臂神經叢','C5–T1',1.9,*[root(z,t,dz=2) for z,t in((1411,U),(1399,U),(1387,M),(1371,Lw),(1351,Lw))],line(U,dU),line(M,dM),line(Lw,dL),line(dU,lc),line(dM,lc),line(dL,mc),line(dU,pc),line(dM,pc),line(dL,pc))
 SS='^@ suprascapular artery'; sp='^@ supraspinatus'; isp='^@ infraspinatus'
 s1=cen(SS,95,(0,0,-3),0); far=ext(SS,1,1)
 sup=[mid(sp,'^@ scapula$',z,near=(110,-55)) for z in(1322,)]
@@ -108,7 +108,7 @@ nerve('anterior interosseous nerve','前骨間神經','C7–T1',1.2,line(mid('^H
 ue=ext('^@ humerus$',0,-1); hu=V(ST[S_('^@ humerus$')[0]]).astype(float)*[sg,1,1]; dist=hu[hu[:,2]<1070]; ep=dist[np.argmin(dist[:,0])]; print('內上髁',ep)
 UL='^@ ulnar artery'; pr=cen('^@ posterior ulnar recurrent artery',1036); pis=V(ST[S_('^@ pisiform')[0]]).astype(float).mean(0)*[sg,1,1]
 SU='^@ superior ulnar collateral artery'
-nerve('ulnar nerve','尺神經','C8–T1',2,line(mc,cen(AX,140,(-2,2,-5),0),b(1240,(-5,2,0)),b(1180,(-5,3,0)),cen(SU,1115,(0,2,0)),cen(SU,1075,(0,2,0)),R([ep[0]+4,ep[1]+11,ep[2]]),mid('^Humeral head of @ flexor carpi ulnaris','^Ulnar head of @ flexor carpi ulnaris',1015),mid('^Humeral head of @ flexor carpi ulnaris',FDP,960),mid('^Humeral head of @ flexor carpi ulnaris',FDP,900),cen(UL,860,(-4,1,0)),cen(UL,820,(-4,1,0)),pis+[7,-3,2],pis+[9,-3,-14],cen('^@ third common palmar digital artery',745,(-6,2,0)) if 0 else pis+[8,-6,-38]))
+nerve('ulnar nerve','尺神經','C8–T1',2,line(mc,cen(AX,140,(-2,2,-5),0),b(1240,(-5,2,0)),b(1180,(-5,3,0)),cen(SU,1115,(0,2,0)),cen(SU,1075,(0,2,0)),R([ep[0]+4,ep[1]+11,ep[2]]),mid('^Humeral head of @ flexor carpi ulnaris','^Ulnar head of @ flexor carpi ulnaris',1015),mid('^Humeral head of @ flexor carpi ulnaris',FDP,960),mid('^Humeral head of @ flexor carpi ulnaris',FDP,900),cen(UL,860,(-4,1,0)),cen(UL,820,(-4,1,0)),pis+[7,-3,2],pis+[9,-3,-14],cen('^@ third common palmar digital artery',745,(-6,2,0)) if 0 else pis+[8,-6,-30],cen('^@ fourth common palmar digital artery',735,(0,2,0)),cen('^@ fourth common palmar digital artery',700,(0,2,0))))
 DB='^@ deep brachial artery'; RC='^Radial collateral branch of @ deep'; RR='^@ radial recurrent artery'
 lat,med='^Lateral head of @ triceps','^Medial head of @ triceps'
 split=cen(RR,1040,(0,-2,0)) if 1 else 0
@@ -120,18 +120,18 @@ APL='^@ abductor pollicis longus'; ED='^@ extensor digitorum$'
 nerve('deep branch of radial nerve','橈神經深支／後骨間神經','C7–C8',1.4,line(rs,mid('^@ brachioradialis','^@ supinator',1030,near=(228,-75)),cen('^@ supinator',995,(4,0,0)),mid('^@ supinator',ED,955),mid(ED,APL,925),mid(ED,'^@ extensor pollicis longus',880),mid(ED,'^@ radius$',820),pierce=('^@ supinator',)))
 # ---- 頸 ----
 SCM='^@ sternocleidomastoid'; LS='^@ levator scapulae'; TD='^Descending part of @ trapezius'; TA='^Ascending part of @ trapezius'; TT='^Transverse part of @ trapezius'
-nerve('accessory nerve','副神經','CN XI、C3–C4',1.3,line(cen('^@ internal carotid artery',1480,(9,6,0)),mid(SCM,'^@ longissimus capitis|^@ splenius capitis',1452),mid(SCM,LS,1428),mid(LS,TD,1392),mid('^@ supraspinatus',TT,1335,near=(75,-30)),mid('^@ rhomboid major',TA,1270,near=(62,0)),mid('^@ rhomboid major',TA,1215,near=(45,0)),pierce=(SCM,)))
+nerve('accessory nerve','副神經','CN XI、C3–C4',1.3,line(canal(1412)+[7,2,0],canal(1445)+[8,2,0],canal(1478)+[9,2,0],R([17,-68,1500.]),cen('^@ internal carotid artery',1480,(9,6,0)),mid(SCM,'^@ longissimus capitis|^@ splenius capitis',1452),mid(SCM,LS,1428),mid(LS,TD,1392),mid('^@ supraspinatus',TT,1335,near=(75,-30)),mid('^@ rhomboid major',TA,1270,near=(62,0)),mid('^@ rhomboid major',TA,1215,near=(45,0)),pierce=(SCM,)))
 OI='^@ obliquus capitis inferior'; SSC='^@ semispinalis capitis'
 nerve('greater occipital nerve','枕大神經','C2',1.3,line(canal(1450)+[10,3,0],mid(OI,SSC,1442,near=(26,-45)),mid(OI,SSC,1458,near=(20,-40)),cen(SSC,1476,(0,0,0))+[2,6,0],sub(1500,168,5,R([0,-50,0])),sub(1535,165,5,R([0,-50,0])),pierce=(SSC,TD)))
 DS='^@ dorsal scapular artery'
 nerve('dorsal scapular nerve','肩胛背神經','C5',1.2,line(root(1411,U,2)[len(root(1411,U,2))//2]*[sg,1,1],mid(SM,LS,1385),cen(DS,1335,(0,1,0)),cen(DS,1290,(-2,0,0)),cen(DS,1240,(-2,0,0)),cen(DS,1200,(-2,0,0)),pierce=(SM,)))
 SR='^@ serratus anterior'
-nerve('long thoracic nerve','胸長神經','C5–C7',1.2,line(M,cen(SM,1352,(2,6,0)),mid(SR,'^@ subscapularis',1290,near=(110,-85)),*[sub(z,75,0,R([0,-90,0]))*[0,0,0]+ (lambda P:P[np.argmax(P[:,0])]+[2.5,0,0])(sl(SR,z)) for z in(1240,1190,1140,1100)],pierce=(SM,)))
+nerve('long thoracic nerve','長胸神經','C5–C7',1.2,line(U,M,cen(SM,1352,(2,6,0)),mid(SR,'^@ subscapularis',1290,near=(110,-85)),*[sub(z,75,0,R([0,-90,0]))*[0,0,0]+ (lambda P:P[np.argmax(P[:,0])]+[2.5,0,0])(sl(SR,z)) for z in(1240,1190,1140,1100)],pierce=(SM,)))
 # ---- 腰薦 ----
 PS='^@ psoas major'; IL='^@ iliacus'; PI='^@ piriformis'; GX='^@ gluteus maximus'; GM='^@ gluteus medius'; GN='^@ gluteus minimus'
-f0=cen(PS,930,(3,8,0)); gr=mid(PS,IL,880,near=(cen(PS,880)[0]+14,cen(PS,880)[1]-8)); p915=sl(PS,915); ob0=R([p915[:,0].min()+1,p915[:,1].max()-6,915.])
+f0=cen(PS,930,(3,8,0)); lf0=cen(PS,965,(8,8,0)); gr=mid(PS,IL,880,near=(cen(PS,880)[0]+14,cen(PS,880)[1]-8)); p915=sl(PS,915); ob0=R([p915[:,0].min()+1,p915[:,1].max()-6,915.])
 pp=sl(PI,48,0); sp0=pp[np.argmin(pp[:,1])]+[0,-4,0]
-nerve('lumbosacral plexus','腰薦神經叢','L2–S3',2,root(1006,f0,pierce=(PS,)),root(980,f0,pierce=(PS,)),root(952,f0,pierce=(PS,)),line(f0,ob0,pierce=(PS,)),line(canal(958)+[7,0,0],R([30,-62,935.]) if 0 else canal(952)+[24,-8,-8],sp0,pierce=(PS,)),root(921,sp0,pierce=(PS,)),*[line(canal(z)+[5,0,0],sp0) for z in(893,872,855)])
+nerve('lumbosacral plexus','腰薦神經叢','L2–S3',2,root(1006,f0,pierce=(PS,)),root(980,f0,pierce=(PS,)),root(952,f0,pierce=(PS,)),line(f0,ob0,pierce=(PS,)),line(canal(958)+[7,0,0],R([30,-62,935.]) if 0 else canal(952)+[24,-8,-8],sp0,pierce=(PS,)),root(921,sp0,pierce=(PS,)),*[line(canal(z)+[5,0,0],sp0) for z in(893,872,855)],root(1006,lf0,pierce=(PS,)),root(980,lf0,pierce=(PS,)))
 FA='^@ femoral artery'; EI='^@ external iliac artery'
 nerve('femoral nerve','股神經','L2–L4',2.4,line(f0,gr,cen(EI,825,(14,3,0)),cen(FA,795,(12,1,0)),cen(FA,765,(10,1,0)),pierce=(PS,)))
 SV='^@ great saphenous vein'; sv=lambda z,d=(2,2,0):cen(SV,z,d); SAR='^@ sartorius'
@@ -141,7 +141,7 @@ AL,AB,AM='^@ adductor longus','^@ adductor brevis','^@ adductor magnus'
 nerve('obturator nerve','閉孔神經','L2–L4',1.6,line(ob0,cen(OV,850,(1,-1,3)),oc+[0,0,3],mid(AL,AB,745),mid(AL,AB,690),mid('^@ gracilis',AL,640),pierce=(OE,)),line(oc+[0,0,3],mid(AB,AM,745),mid(AB,AM,690),pierce=(OE,)))
 hb=V(ST[S_('^@ hip bone')[0]]).astype(float)*[sg,1,1]; t=hb[(hb[:,0]>85)&(hb[:,2]>860)]; asis=t[np.argmin(t[:,1])]; print('ASIS',asis)
 il=sl(IL,920); thigh=lambda z:cen('^@ femur$',z)
-nerve('lateral cutaneous nerve of thigh','股外側皮神經','L2–L3',1.3,line(cen(PS,965,(8,8,0)),(lambda P:P[np.argmin(P[:,1]+.2*abs(P[:,0]-95))]+[0,-3,0])(il),asis+[-10,-3,-10],sub(asis[2]-45,35,7,thigh(800)),sub(780,42,6,thigh(780)),sub(700,60,6,thigh(700)),sub(600,70,6,thigh(600)),sub(480,75,6,thigh(480)),pierce=(PS,)))
+nerve('lateral cutaneous nerve of thigh','股外側皮神經','L2–L3',1.3,line(lf0,(lambda P:P[np.argmin(P[:,1]+.2*abs(P[:,0]-95))]+[0,-3,0])(il),asis+[-10,-3,-10],sub(asis[2]-45,35,7,thigh(800)),sub(780,42,6,thigh(780)),sub(700,60,6,thigh(700)),sub(600,70,6,thigh(600)),sub(480,75,6,thigh(480)),pierce=(PS,)))
 QF='^@ quadratus femoris'; LB,SB='^Long head of @ biceps femoris','^Short head of @ biceps femoris'; SMm='^@ semimembranosus'
 pq=sl(PI,78,0); ex=pq[np.argmin(pq[:,2])]+[0,2,-5]
 gv=ext('^@ superior gluteal vein',0,1)

@@ -1,3 +1,4 @@
+# 需要未壓縮的 body.bin 與對應的 manifest.json：從 git 歷史 aec2a1a 取出，或用 tools/build.py 重建
 import numpy as np,json
 from scipy import ndimage as N
 from numba import njit
