@@ -3,6 +3,7 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import { sliceMesh, probe, nearby, makeMesh, bodyLoop } from './core.js';
 import { volume } from './labels.js';
+import { reslice, simulate } from './compare.js';
 import { nerveOf } from './nerves.js';
 import { phantom, cylinder } from './phantom.js';
 const M = phantom(), near = (a, b, e = 0.1) => assert.ok(Math.abs(a - b) <= e, `${a} vs ${b}`);
@@ -46,7 +47,7 @@ test('切片編號對應高度在標記點吻合', () => { near(toModelZ(1881, '
 test('每個部位的三個方向都有對應的切片檔', () => {
   for (const r of Object.values(PHOTO_REGIONS)) for (const [name, a] of Object.entries(VIEWS)) {
     const i = (snap(name, r.p[a.n]) - a.first) / a.step;
-    assert.ok(Number.isInteger(i) && i >= 0 && i < a.count); assert.ok(existsSync(new URL(`data/vh/${a.key}_${Math.floor(i / a.per)}.webp`, import.meta.url)));
+    assert.ok(Number.isInteger(i) && i >= 0 && i < a.count); assert.ok(existsSync(new URL(`data/vh/${a.key}_${Math.floor(i / a.per)}.bin`, import.meta.url)));
   }
 });
 
@@ -69,4 +70,15 @@ test('標籤體積：體表距離、最近切片、缺片不當成空氣', () =>
 test('神經支配：易混淆的肌肉不互相誤配', () => {
   const R = { 'Right coracobrachialis': 'C5–C7', 'Right brachialis': 'C5–C6（C7）', 'Right extensor digitorum longus': 'L5–S1', 'Right extensor digitorum': 'C7–C8', 'Right flexor digitorum brevis of foot': 'S1–S3', 'Long head of right biceps femoris': 'L5–S2', 'Long head of right biceps brachii': 'C5–C6', 'Right semispinalis capitis': 'C1–C6', 'Right infraspinatus muscle': 'C5–C6', 'Abductor digiti minimi of right foot': 'S2–S3', 'Abductor digiti minimi of right hand': 'C8–T1' };
   for (const [k, r] of Object.entries(R)) assert.equal(nerveOf(k)?.root, r, k);
+});
+test('MRI 重切：三個方向取到同一點', () => {
+  const N = [5, 4, 3], V = new Uint8Array(60); for (let y = 0; y < 4; y++) for (let z = 0; z < 3; z++) for (let x = 0; x < 5; x++) V[y * 15 + z * 5 + x] = x + 10 * y + 50 * z;
+  const m = { n: N, o: [100, 200, 300], s: [1, 2, 1] }, want = 3 + 20 + 50;
+  const a = reslice(m, V, 2, 301), c = reslice(m, V, 1, 204), s = reslice(m, V, 0, 103);
+  assert.equal(a.d[(2 * 5 + 3) * 4], want); assert.equal(c.d[(1 * 5 + 3) * 4], want); assert.equal(s.d[(1 * 4 + 2) * 4], want); assert.equal(reslice(m, V, 2, 290), null);
+});
+test('超音波模擬：骨表面最亮、後方是陰影', () => {
+  const r = simulate({ rgb: (x, t) => t < 2 ? [0, 0, 80] : t < 8 ? [220, 190, 120] : [120, 40, 30], code: (x, t) => t > 25 ? 7 : t > 8 ? 5 : t > 2 ? 2000 : 0, isBone: k => k === 7, width: 20, depth: 50 });
+  const row = t => { let s = 0; for (let x = 0; x < r.w; x++) s += r.px[(Math.round(t / r.step) * r.w + x) * 4]; return s / r.w; };
+  assert.ok(row(25.6) > 1.5 * row(18), `${row(25.6)} ${row(18)}`); assert.ok(row(40) < .5 * row(18), `${row(40)} ${row(18)}`);
 });

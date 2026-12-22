@@ -1,6 +1,6 @@
-"""fetch.py 的輸出 → 三個方向的 WebP 拼接圖 ax/co/sa_<組號>.webp。用法: python slices.py <fetch 資料夾> <輸出資料夾>
+"""fetch.py 的輸出 → 三個方向的切片包 ax/co/sa_<組號>.bin（逐張 WebP 相接；檔頭 = 張數與各張位元組數，uint32 LE），瀏覽器一次只解壓一張。用法: python slices.py <fetch 資料夾> <輸出資料夾>
 座標（mm）：X = 往病人左側、Y = 往後、Z = 切片編號（往腳）。參數與 photo.js 一致。"""
-import sys, os
+import sys, os, io, struct
 from multiprocessing import Pool
 import numpy as np
 from PIL import Image
@@ -19,7 +19,9 @@ def move(a, dx, dy):
     o[max(0, dy):H + min(0, dy), max(0, dx):W + min(0, dx)] = a[max(0, -dy):H - max(0, dy), max(0, -dx):W - max(0, dx)]; return o
 def small(n): return move(np.asarray(Image.open(f'{D}/small/{n}.png')), *shift(n))
 def sheet(a):
-    name, tiles = a; Image.fromarray(np.concatenate(tiles, 1 if name[0] != 'a' else 0)).save(f'{OUT}/{name}.webp', quality=76, method=4)
+    name, tiles = a; out = []
+    for t in tiles: b = io.BytesIO(); Image.fromarray(np.ascontiguousarray(t)).save(b, 'webp', quality=76, method=4); out.append(b.getvalue())
+    open(f'{OUT}/{name}.bin', 'wb').write(struct.pack(f'<{len(out) + 1}I', len(out), *map(len, out)) + b''.join(out))
 def axial(a):
     k, ns = a; sheet((f'ax_{k}', [move(np.asarray(Image.open(f'{D}/full/{n}.png')), *(2 * x for x in shift(n))) for n in ns]))
 def up(a): return np.asarray(Image.fromarray(np.ascontiguousarray(a)).resize((a.shape[1], 2603), Image.BICUBIC))  # Z 1 mm → 0.66 mm
@@ -32,4 +34,4 @@ if __name__ == '__main__':
         v = np.stack(p.map(small, range(Z0, Z1 + 1), chunksize=40))
     co = [up(v[:, round(m / .66)]) for m in range(45, 396, 5)]; sa = [up(v[:, :, round(m / .66)]) for m in range(10, 601, 5)]
     with Pool(4) as p: p.map(sheet, [(f'co_{k}', t) for k, t in groups(co, 6)] + [(f'sa_{k}', t) for k, t in groups(sa, 8)], chunksize=1)
-    np.save(D + '/vol.npy', v)
+    if not os.path.exists(D + '/vol.npy'): np.save(D + '/vol.npy', v)
