@@ -90,10 +90,21 @@ function recut() {
 const img = new Image(), pv = {}; let px = null;
 img.onload = () => {
   const t = new OffscreenCanvas(img.width, img.height).getContext('2d', { willReadFrequently: true });
-  t.drawImage(img, 0, 0); px = t.getImageData(0, 0, img.width, img.height); measure(); draw2();
+  $('tip').textContent = ''; t.drawImage(img, 0, 0); px = t.getImageData(0, 0, img.width, img.height); measure(); draw2();
 };
-img.onerror = () => { px = null; $('tip').textContent = '這張切片載入失敗。'; };
-function loadPhoto() { px = null; S.o = null; img.src = `data/vh/${S.n}.webp`; }
+img.onerror = () => { px = null; failed(); };
+const packs = {}, index = credit && fetch('data/vh/index.json').then(r => r.json());
+const failed = () => { $('tip').textContent = '這張切片載入失敗，請再移動一次滑桿。'; };
+async function loadPhoto() {
+  px = null; S.o = null; const n = S.n; $('tip').textContent = '載入切片中…';
+  try {
+    const [p, off, len] = (await index)[n];
+    packs[p] ??= fetch(`data/vh/${p}.bin`).then(r => { if (!r.ok) throw r.status; return r.arrayBuffer(); });
+    const buf = await packs[p].catch(e => { delete packs[p]; throw e; });
+    if (n !== S.n || !S.photo) return; // 等待期間已換到別張
+    URL.revokeObjectURL(img.src); img.src = URL.createObjectURL(new Blob([buf.slice(off, off + len)], { type: 'image/webp' }));
+  } catch { failed(); }
+}
 const pixel = (x, y) => { x = Math.round(x); y = Math.round(y); if (!px || x < 0 || y < 0 || x >= px.width || y >= px.height) return [0, 0, 0]; const i = (y * px.width + x) * 4; return px.data.slice(i, i + 3); };
 const along = t => pixel(S.o[0] + S.d[0] * t / MM, S.o[1] + S.d[1] * t / MM);
 function measurePhoto() {
@@ -195,13 +206,13 @@ function setMode(photo) {
   $('modehint').textContent = S.photo
     ? '真人冷凍切片，每 10 mm 一張，只有水平面。仰躺姿勢，背部與臀部受壓變扁。3D 上的黃色平面只是概略位置。'
     : '模型的皮膚位置不準（例如髕骨偏深），深度只能看相對順序，不能拿來選探頭。';
-  if (!S.photo) return setPlane(S.plane);
+  if (!S.photo) { $('tip').textContent = ''; return setPlane(S.plane); }
   const [a, b, n, x, y, w] = PR[V.name];
   Object.assign(pv, { x, y, k: Math.min(cv.clientWidth, cv.clientHeight) / w });
   Object.assign($('pos'), { min: a, max: b, step: STEP }); $('pos').value = S.n = n;
   $('h2d').textContent = '真人水平切片（由腳往頭看）'; movedPhoto();
 }
-function movedPhoto() { $('posv').textContent = `切片 ${S.n}（數字越大越靠近腳）`; $('tip').textContent = ''; loadPhoto(); measure(); draw2(); sync3(); }
+function movedPhoto() { $('posv').textContent = `切片 ${S.n}（數字越大越靠近腳）`; loadPhoto(); measure(); draw2(); sync3(); }
 function setPlane(p) {
   S.plane = p; const { n } = PLANES[p]; S.o = null;
   Object.assign($('pos'), { step: .5, min: Math.floor(V.min[n]), max: Math.ceil(V.max[n]) }); $('pos').value = n === 2 ? V.min[2] + V.f * (V.max[2] - V.min[2]) : c[n]; S.at = +$('pos').value;
