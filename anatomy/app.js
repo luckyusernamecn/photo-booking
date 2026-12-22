@@ -1,7 +1,7 @@
 import * as THREE from 'three';
 import { OrbitControls } from './vendor/OrbitControls.js';
 import { PLANES, makeMesh, sliceMesh, probe, nearby } from './core.js';
-import { MM, STEP, PHOTO_REGIONS as PR, toModelZ, findSkin } from './photo.js';
+import { MM, FIRST, STEP, W as IW, H as IH, PER, PHOTO_REGIONS as PR, toModelZ, findSkin } from './photo.js';
 import { phantom } from './phantom.js';
 
 const SYS = { // 由大到小的繪製順序；warn = 需要避開的結構
@@ -87,23 +87,16 @@ function recut() {
     .sort((a, b) => ORDER.indexOf(a.m.system) - ORDER.indexOf(b.m.system));
 }
 // ---- 真人切片 ----
-const img = new Image(), pv = {}; let px = null;
-img.onload = () => {
-  const t = new OffscreenCanvas(img.width, img.height).getContext('2d', { willReadFrequently: true });
-  $('tip').textContent = ''; t.drawImage(img, 0, 0); px = t.getImageData(0, 0, img.width, img.height); measure(); draw2();
-};
-img.onerror = () => { px = null; failed(); };
-const packs = {}, index = credit && fetch('data/vh/index.json').then(r => r.json());
-const failed = () => { $('tip').textContent = '這張切片載入失敗，請再移動一次滑桿。'; };
+const pv = {}, sheets = {}; let px = null, img = null;
 async function loadPhoto() {
-  px = null; S.o = null; const n = S.n; $('tip').textContent = '載入切片中…';
+  px = null; S.o = null; const n = S.n, i = (n - FIRST) / STEP, k = Math.floor(i / PER); $('tip').textContent = '載入切片中…';
   try {
-    const [p, off, len] = (await index)[n];
-    packs[p] ??= fetch(`data/vh/${p}.bin`).then(r => { if (!r.ok) throw r.status; return r.arrayBuffer(); });
-    const buf = await packs[p].catch(e => { delete packs[p]; throw e; });
-    if (n !== S.n || !S.photo) return; // 等待期間已換到別張
-    URL.revokeObjectURL(img.src); img.src = URL.createObjectURL(new Blob([buf.slice(off, off + len)], { type: 'image/webp' }));
-  } catch { failed(); }
+    sheets[k] ??= fetch(`data/vh/${k}.webp`).then(r => { if (!r.ok) throw r.status; return r.blob(); });
+    const blob = await sheets[k].catch(e => { delete sheets[k]; throw e; }), bmp = await createImageBitmap(blob, 0, i % PER * IH, IW, IH);
+    if (n !== S.n || !S.photo) return bmp.close(); // 等待期間已換到別張
+    const t = new OffscreenCanvas(IW, IH).getContext('2d', { willReadFrequently: true });
+    t.drawImage(bmp, 0, 0); bmp.close(); img = t.canvas; px = t.getImageData(0, 0, IW, IH); $('tip').textContent = ''; measure(); draw2();
+  } catch { $('tip').textContent = '這張切片載入失敗，請再移動一次滑桿。'; }
 }
 const pixel = (x, y) => { x = Math.round(x); y = Math.round(y); if (!px || x < 0 || y < 0 || x >= px.width || y >= px.height) return [0, 0, 0]; const i = (y * px.width + x) * 4; return px.data.slice(i, i + 3); };
 const along = t => pixel(S.o[0] + S.d[0] * t / MM, S.o[1] + S.d[1] * t / MM);
